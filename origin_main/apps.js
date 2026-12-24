@@ -551,6 +551,32 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     const idOf = (p) => crypto.createHash('md5').update(`${ICON_CACHE_VER}|${p}`).digest('hex').slice(0, 12);
     iconCache = { dir: outDir, idOf, allowed: new Set(apps.map((a) => a.path.toLowerCase())) };
     const iconUrl = (p) => `${iconScheme}://icon/?p=${encodeURIComponent(p)}`;
+    // 图标缓存：写走 tmp + rename（半截 PNG 不会顶替已有文件，和 config.json 同一口径）；
+    // 读必须校验 PNG 签名与最小体积 —— 只判 existsSync 会把上次崩溃留下的残file 永远当成有效缓存，
+    // 直到 ICON_CACHE_VER 变化才会重提，用户看到的就是永久灰块。
+    const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    function iconCacheOk(f) {
+      try {
+        const st = fs.statSync(f);
+        if (!st.isFile() || st.size < 64) return false;
+        const b = fs.readFileSync(f);
+        if (!b || b.length < 8) return false;
+        for (let i = 0; i < 8; i++) { if (b[i] !== PNG_SIG[i]) return false; }
+        return true;
+      } catch { return false; }
+    }
+    function writeIconAtomic(f, png) {
+      const tmp = f + '.tmp';
+      try {
+        fs.writeFileSync(tmp, png);
+        fs.renameSync(tmp, f);
+        return true;
+      } catch (e) {
+        try { fs.rmSync(tmp); } catch { /* 清理失败不改变本次判定 */ }
+        console.error('[icons] cache write failed path=' + f + ' err=' + ((e && (e.message || e)) || 'unknown'));
+        return false;
+      }
+    }
     const missFile = path.join(outDir, 'missing.json');
     const readMissing = () => {
       try { return new Set(JSON.parse(fs.readFileSync(missFile, 'utf8'))); } catch { return new Set(); }
@@ -558,10 +584,25 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     // 已确认无法提取图标的快捷方式记入 missing.json，避免每次启动都重跑提取
     const readCachedIcons = async () => {
       const missing = readMissing();
+      // 上次写入中断可能留下 *.png.tmp，启动时清掉，避免长期累积
+      try {
+        for (const name of fs.readdirSync(outDir)) {
+          if (/\.png\.tmp$/.test(name)) { try { fs.rmSync(path.join(outDir, name)); } catch { /* 占用则下次再清 */ } }
+        }
+      } catch { /* 清理失败不影响启动 */ }
       const fresh = [];
       for (const a of apps) {
         const f = path.join(outDir, idOf(a.path) + '.png');
-        if (!fs.existsSync(f)) { if (!missing.has(a.path)) return null; continue; } // 新应用 → 走增量提取
+        if (!fs.existsSync(f)) {
+          if (!missing.has(a.path)) return null; // 新应用 → 走增量提取
+          continue;                              // 已确认提取失败 → 负缓存，跳过
+        }
+        if (!iconCacheOk(f)) {
+          // 文件在但内容坏了（0 字节 / 半截）：删掉并清掉负缓存，必须重提，否则永久灰块
+          try { fs.rmSync(f); } catch { /* 删除失败下次仍会判损坏 */ }
+          missing.delete(a.path);
+          return null;
+        }
         fresh.push([a.path, f]);
       }
       const icons = {};
@@ -588,7 +629,7 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     const icons = {};
     for (const a of apps) {
       const f = path.join(outDir, idOf(a.path) + '.png');
-      if (fs.existsSync(f)) { icons[a.path] = iconUrl(a.path); continue; }
+      if (iconCacheOk(f)) { icons[a.path] = iconUrl(a.path); continue; }
       if (missing.has(a.path)) continue;
       const isLnk = /\.lnk$/i.test(a.path);
       const iconSrc = a.icon || a.path; // 系统 URI（ms-settings:）用指定 exe 作图标源
@@ -638,7 +679,8 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
       }
       if (!png && effTarget && fs.existsSync(effTarget)) png = shellIconPng(effTarget, false) || shellIconPng(effTarget, true); // ⑤ 目标文件的 shell 图标（exe/dll 直取不加箭头）
       if (!png) { for (const c of iconCands) { png = shellIconPng(c, false) || shellIconPng(c, true); if (png) break; } } // ⑥ 最后兑底：shell 直取（此路会烤入快捷方式小箭头）
-      if (png) { fs.writeFileSync(f, png); icons[a.path] = iconUrl(a.path); }
+      // 写失败不记入负缓存：下轮启动会重试（只重试失败的那几个），避免一次临时故障变成永久灰块
+      if (png) { if (writeIconAtomic(f, png)) icons[a.path] = iconUrl(a.path); }
       else missing.add(a.path);
       await new Promise((r) => setImmediate(r)); // 逐个让出事件循环，避免主进程长时间阻塞
     }
