@@ -200,6 +200,17 @@ safeHandle('pick-wallpaper', async () => {
   }
 });
 safeHandle('get-config', () => config);
+// 首屏阶段上报：宿主据此提前显示窗口并记录启动时间线（只接受已知阶段名）
+safeHandle('boot-stage', (_e, stage, detail) => {
+  const name = typeof stage === 'string' ? stage : '';
+  if (name !== 'skeleton' && name !== 'interactive' && name !== 'full') return false;
+  if (detail && typeof detail === 'object') {
+    // 渲染层的时间点是相对 navigationStart 的毫秒；这里只做原样记录，不参与判断
+    try { console.log('[boot-render] ' + name + ' ' + JSON.stringify(detail)); } catch (_) {}
+  }
+  N.bootStage(name);
+  return true;
+});
 safeHandle('set-pages', (_e, pages) => {
   const list = sanitizePages(pages);
   if (list === null) return;

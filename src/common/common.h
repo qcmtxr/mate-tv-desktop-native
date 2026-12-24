@@ -48,6 +48,13 @@ inline uint64_t nowMs() {
       std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// 启动时间线的统一零点：第一次调用即 main 入口（由 main.cpp 首先调用）。
+// 仅用于启动阶段埋点与日志对齐，不参与任何逻辑判断。
+inline uint64_t bootStartMs() {
+  static const uint64_t t0 = nowMs();
+  return t0;
+}
+
 inline void logLine(const std::string& line) {
   OutputDebugStringA((line + "\n").c_str());
   static std::mutex mu;

@@ -52,6 +52,7 @@ class HostApp : public HostServices {
   // ================= HostServices =================
   const std::string& appRootUtf8() const override { return appRootUtf8_; }
   void quitApp() override;
+  void onBootStage(const std::string& stage) override;
 
   void minimizeWindow() override;
   void restoreWindow(bool focus) override;

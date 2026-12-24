@@ -326,6 +326,12 @@ JSValue jsShowWindow(JSContext* c, JSValueConst, int, JSValueConst*, int, JSValu
   return JS_UNDEFINED;
 }
 
+// 渲染层上报首屏阶段（skeleton / interactive / full），宿主据此决定首次显示时机并打点
+JSValue jsBootStage(JSContext* c, JSValueConst, int argc, JSValueConst* argv, int, JSValue* fd) {
+  bridgeFrom(c, fd)->host().onBootStage(argStr(c, argc, argv, 0));
+  return JS_UNDEFINED;
+}
+
 JSValue jsFocusWindow(JSContext* c, JSValueConst, int, JSValueConst*, int, JSValue* fd) {
   bridgeFrom(c, fd)->host().focusWindow();
   return JS_UNDEFINED;
@@ -565,6 +571,7 @@ void JsNativeBridge::install() {
   def("restoreWindow", jsRestoreWindow, 0);
   def("restoreWindowNoFocus", jsRestoreWindowNoFocus, 0);
   def("showWindow", jsShowWindow, 0);
+  def("bootStage", jsBootStage, 1);
   def("focusWindow", jsFocusWindow, 0);
   def("isMinimized", jsIsMinimized, 0);
   def("isVisible", jsIsVisible, 0);

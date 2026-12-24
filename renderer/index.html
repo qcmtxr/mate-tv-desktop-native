@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: matetv-wallpaper: matetv-icon:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.open-meteo.com https://api.bigdatacloud.net https://get.geojs.io https://api.ipapi.is matetv-wallpaper:; media-src 'self' data: matetv-wallpaper:;" />
   <title>MateTV Desktop</title>
+  <!-- 启动探针：解析最早期的时点，用于区分资源阻塞与脚本执行耗时（CSP 禁内联脚本，故用独立文件） -->
+  <script src="js/probe.js"></script>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>

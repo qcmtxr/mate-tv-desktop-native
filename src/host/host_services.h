@@ -58,6 +58,8 @@ class HostServices {
   // ================= 应用 =================
   virtual const std::string& appRootUtf8() const = 0;
   virtual void quitApp() = 0;
+  // 渲染层上报的首屏阶段（skeleton / interactive / full），仅参与启动时序决策与埋点
+  virtual void onBootStage(const std::string& stage) = 0;
 
   // ================= 窗口（WindowManager） =================
   virtual void minimizeWindow() = 0;

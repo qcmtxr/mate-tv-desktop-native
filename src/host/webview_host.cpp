@@ -2,6 +2,7 @@
 #include "../bridge/webview_bridge.h"
 #include "../common/protocol.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <initguid.h>
 #include <shlwapi.h>
@@ -232,6 +233,8 @@ bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge*
   hwnd_ = hwnd;
   appRootW_ = appRootW;
   bridge_ = bridge;
+  closed_ = false;
+  markBoot("webview_create");
 
   if (!loaderDll_) {
     loaderDll_ = LoadLibraryW(L"WebView2Loader.dll");
@@ -394,7 +397,13 @@ bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge*
         } else {
           logLine("[webview] bridge.js missing!");
         }
+        owner_->markBoot("navigate");
         owner_->webview_->Navigate(kWebIndexUrl);
+        // 显示兜底：骨架信号与导航完成都没到时不无限等待
+        if (owner_->hwnd_ && !owner_->shownOnce_) {
+          SetTimer(owner_->hwnd_, IDT_BOOT_SHOW_FALLBACK, kBootShowFallbackMs, nullptr);
+          owner_->fallbackArmed_ = true;
+        }
 
         if (GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
           SetTimer(owner_->hwnd_, IDT_VERIFY_CAPTURE, 6000, nullptr);
@@ -462,6 +471,12 @@ bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge*
 }
 
 void WebViewHost::close() {
+  // 启动中退出：此后到达的骨架信号与超时兜底都不再显示窗口
+  closed_ = true;
+  if (fallbackArmed_ && hwnd_) {
+    KillTimer(hwnd_, IDT_BOOT_SHOW_FALLBACK);
+    fallbackArmed_ = false;
+  }
   webview_.reset();
   webview3_.reset();
   if (controller_) {
@@ -490,17 +505,16 @@ void WebViewHost::updateBounds() {
 }
 
 void WebViewHost::onNavigationCompleted(bool success, int webErrorStatus) {
+  markBoot("nav_done");
   if (!success) {
     logLine("[webview] navigation failed status=" + std::to_string(webErrorStatus));
+    // 导航失败不再让窗口永久不可见：交给兜底定时器显示，用户至少能看到错误状态并操作托盘退出
     return;
   }
   logLine("[webview] navigation completed");
-  // 首次导航成功才显示窗口（对齐原版 ready-to-show）：
-  // 开机自启时不再先闪一块深色空窗，页面就绪即出现
-  if (!shownOnce_ && firstShowHandler_) {
-    shownOnce_ = true;
-    firstShowHandler_();
-  }
+  // 导航完成是兜底路径：正常应已被渲染层的骨架信号提前显示
+  requestShow("nav");
+  if (verifySlots_.empty()) scheduleVerifyShots();
   if (!verifyScheduled_ && GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
     verifyScheduled_ = true;
     char p[MAX_PATH]{};
@@ -510,7 +524,55 @@ void WebViewHost::onNavigationCompleted(bool success, int webErrorStatus) {
   }
 }
 
+void WebViewHost::onBootStage(const std::string& stage) {
+  if (stage.empty() || closed_) return;
+  markBoot("web_" + stage);
+  // 只记录时间点，不改变显示时机：实测渲染层的骨架信号恒晚于 NavigationCompleted
+  // （window load 只在导航完成前 ~10ms 触发，而骨架要等 app.js 的异步启动链走完），
+  // 因此拿它当"提前显示"的依据没有收益，留着只用于观测。
+  if (stage != "skeleton" && stage != "interactive" && stage != "full") {
+    logLine("[boot] unknown stage " + stage);
+  }
+}
+
+void WebViewHost::requestShow(const char* reason) {
+  if (shownOnce_ || closed_) return;
+  shownOnce_ = true;
+  markBoot(std::string("show_") + reason);
+  if (fallbackArmed_ && hwnd_) {
+    KillTimer(hwnd_, IDT_BOOT_SHOW_FALLBACK);
+    fallbackArmed_ = false;
+  }
+  if (firstShowHandler_) firstShowHandler_();
+}
+
+void WebViewHost::markBoot(const std::string& name) {
+  const uint64_t now = nowMs();
+  {
+    std::lock_guard<std::mutex> lk(bootMu_);
+    if (!bootMarks_.emplace(name, now).second) return;  // 同名只记第一次（重复信号幂等）
+  }
+  logLine("[boot] " + name + " +" + std::to_string(now - bootStartMs()) + "ms");
+}
+
 bool WebViewHost::handleVerifyTimer(UINT_PTR timerId) {
+  for (size_t i = 0; i < verifySlots_.size(); ++i) {
+    if (timerId == IDT_VERIFY_CAPTURE + i) {
+      KillTimer(hwnd_, IDT_VERIFY_CAPTURE + i);
+      logLine("[verify] shot " + std::to_string(i) + " +" +
+              std::to_string(nowMs() - bootStartMs()) + "ms");
+      captureTo(verifySlots_[i].first);
+      return true;
+    }
+  }
+  if (timerId == IDT_BOOT_SHOW_FALLBACK) {
+    KillTimer(hwnd_, IDT_BOOT_SHOW_FALLBACK);
+    fallbackArmed_ = false;
+    // 骨架信号与导航完成都没到（导航失败/信号丢失/渲染层脚本异常）：仍然显示，避免无限等待
+    logLine("[boot] show fallback fired (skeleton/nav missing)");
+    requestShow("fallback");
+    return true;
+  }
   if (timerId == IDT_VERIFY_CAPTURE) {
     KillTimer(hwnd_, IDT_VERIFY_CAPTURE);
     runVerifyCapture();
@@ -532,8 +594,39 @@ void WebViewHost::runVerifyCapture() {
     GetEnvironmentVariableA("MATE_VERIFY_SHOT", p, MAX_PATH);
     if (p[0]) verifyShotPath_ = utf8ToWide(p);
   }
+  captureTo(verifyShotPath_);
+}
+
+// MATE_VERIFY_SHOTS="D:\a.png@0;D:\b.png@450"：相对导航完成的偏移，逐个抓图。
+// 用于首屏中间帧取证（骨架时刻 / 完整首屏），每帧还会附带同名 .json 的 DOM 快照。
+void WebViewHost::scheduleVerifyShots() {
+  std::string spec = envStr("MATE_VERIFY_SHOTS");
+  if (spec.empty() || verifySlots_.size()) return;
+  std::vector<std::pair<std::wstring, uint32_t>> slots;
+  size_t pos = 0;
+  while (pos <= spec.size() && slots.size() < 4) {
+    size_t semi = spec.find(';', pos);
+    std::string item = spec.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
+    size_t at = item.rfind('@');
+    if (at != std::string::npos && at > 0) {
+      std::string path = item.substr(0, at);
+      long delay = std::strtol(item.c_str() + at + 1, nullptr, 10);
+      if (!path.empty() && delay >= 0) slots.emplace_back(utf8ToWide(path), (uint32_t)delay);
+    }
+    if (semi == std::string::npos) break;
+    pos = semi + 1;
+  }
+  verifySlots_ = std::move(slots);
+  for (size_t i = 0; i < verifySlots_.size(); ++i) {
+    SetTimer(hwnd_, IDT_VERIFY_CAPTURE + i, verifySlots_[i].second ? verifySlots_[i].second : 1, nullptr);
+  }
+  logLine("[verify] scheduled " + std::to_string(verifySlots_.size()) + " shot(s)");
+}
+
+void WebViewHost::captureTo(const std::wstring& path) {
+  if (!webview_ || path.empty()) return;
   IStream* st = nullptr;
-  HRESULT hr = SHCreateStreamOnFileW(verifyShotPath_.c_str(), STGM_CREATE | STGM_READWRITE | STGM_SHARE_DENY_NONE, &st);
+  HRESULT hr = SHCreateStreamOnFileW(path.c_str(), STGM_CREATE | STGM_READWRITE | STGM_SHARE_DENY_NONE, &st);
   logLine("[verify] SHCreateStreamOnFile hr=" + std::to_string(hr));
   if (FAILED(hr) || !st) {
     logLine("[verify] cannot create shot stream");
@@ -541,7 +634,7 @@ void WebViewHost::runVerifyCapture() {
     return;
   }
   webview_->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st,
-                          new CaptureDone(verifyShotPath_, quitHandler_, webview_.get()));
+                          new CaptureDone(path, quitHandler_, webview_.get()));
   st->Release();
 }
 

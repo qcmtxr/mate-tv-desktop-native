@@ -15,6 +15,9 @@ constexpr UINT WM_MT_QUIT      = WM_APP + 3;     // 退出请求（统一在消�
 constexpr UINT_PTR IDT_JS_TIMER = 0x7101;
 constexpr UINT_PTR IDT_VERIFY_CAPTURE = 0x7202;
 constexpr UINT_PTR IDT_VERIFY_EXIT   = 0x7209;
+// 首屏显示兜底：骨架信号与导航完成都没到时，最迟在此刻显示窗口，避免无限等待
+constexpr UINT_PTR IDT_BOOT_SHOW_FALLBACK = 0x7203;
+constexpr UINT kBootShowFallbackMs = 3500;
 
 // 窗口
 constexpr const wchar_t* kWindowClassName = L"MateTVDesktopWnd";

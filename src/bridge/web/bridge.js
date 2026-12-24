@@ -91,6 +91,8 @@
     showOriginalDesktop: () => invoke('show-original-desktop'),
     quit: () => invoke('quit'),
     setPages: (pages) => invoke('set-pages', pages),
+    // 首屏阶段上报：skeleton（骨架可显示）/ interactive（核心交互可用）/ full（首屏完整）
+    bootStage: (stage, detail) => invoke('boot-stage', stage, detail),
     editAction: (action) => localEditAction(action),
     getVersion: () => invoke('get-version'),
     checkUpdate: () => invoke('check-update'),

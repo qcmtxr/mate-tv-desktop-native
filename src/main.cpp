@@ -53,6 +53,9 @@ std::string toForwardSlashes(const std::string& s) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
+  // 启动时间线零点（进程入口）。只为埋点与日志对齐，后续所有 [boot] 行都是相对它的毫秒数
+  bootStartMs();
+  logLine("[boot] process_entry +0ms");
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
   if (auto fn = (SetDpiCtxFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))

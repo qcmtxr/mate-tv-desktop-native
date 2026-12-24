@@ -9,7 +9,11 @@
 #include "../common/com_ptr.h"
 
 #include <functional>
+#include <map>
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "WebView2.h"
 
@@ -38,14 +42,25 @@ class WebViewHost {
 
   // 视觉验证钩子（仅在 MATE_VERIFY_SHOT 环境变量存在时启用）
   void setQuitHandler(std::function<void()> handler) { quitHandler_ = std::move(handler); }
-  // 首次导航成功后的回调（对齐原版 ready-to-show：此刻才显示窗口）
+  // 首次显示入口（填充屏幕 + 沉底 + 显示）；何时触发由 requestShow 决定
   void setFirstShowHandler(std::function<void()> handler) { firstShowHandler_ = std::move(handler); }
   void onNavigationCompleted(bool success, int webErrorStatus);
+  // 渲染层上报的首屏阶段（skeleton / interactive / full）
+  void onBootStage(const std::string& stage);
   bool handleVerifyTimer(UINT_PTR timerId);
 
  private:
   void runVerifyCapture();
+  // 抓取 WebView 内容到指定路径（不受窗口遮挡影响，用于首屏取证）
+  void captureTo(const std::wstring& path);
+  // MATE_VERIFY_SHOTS="path@0;path@450"：相对导航完成的多时间点抓图，最多 4 个
+  void scheduleVerifyShots();
+  // 首次显示：多处触发（骨架信号 / 导航完成 / 超时兜底），只有第一次生效
+  void requestShow(const char* reason);
+  // 启动阶段埋点：同名只记首次，直接写日志便于与渲染层时间点对齐
+  void markBoot(const std::string& name);
   std::wstring verifyShotPath_;
+  std::vector<std::pair<std::wstring, uint32_t>> verifySlots_;
 
   HWND hwnd_ = nullptr;
   std::wstring appRootW_;
@@ -59,6 +74,10 @@ class WebViewHost {
   std::function<void()> firstShowHandler_;
   bool verifyScheduled_ = false;
   bool shownOnce_ = false;
+  bool fallbackArmed_ = false;
+  bool closed_ = false;
+  std::mutex bootMu_;
+  std::map<std::string, uint64_t> bootMarks_;
   int processReloads_ = 0;
 };
 

@@ -2565,8 +2565,50 @@ document.addEventListener('keyup', (e) => {
 });
 
 // ---------- 启动 ----------
+// 启动时间线：宿主凭 skeleton 信号决定首次显示时机，各阶段耗时随信号回传，
+// 由宿主写进 native-host.log，用于判断耗时落在资源请求还是脚本执行。
+const bootStats = {};
+const bootMark = (k) => { if (!(k in bootStats)) bootStats[k] = Math.round(performance.now()); };
+const bootReport = (stage) => {
+  try {
+    const probe = window.__bootProbe;
+    const extra = probe ? { probe: probe.marks, res: probe.resources() } : {};
+    window.desktop.bootStage?.(stage, { ...bootStats, ...extra });
+  } catch (_) {}
+};
+
+// 壁纸是否已解码可见：只显示默认渐变底的骨架会给用户"先纯色再跳壁纸"的观感
+function wallpaperDecoded(timeoutMs = 600) {
+  const node = document.querySelector('#wallpaper > img, #wallpaper > video');
+  if (!node) {
+    // 壁纸数据尚未返回：等到 ready 事件或超时
+    return new Promise((resolve) => {
+      const t = setTimeout(() => resolve(false), timeoutMs);
+      addEventListener('wallpaper-ready', () => { clearTimeout(t); resolve(true); }, { once: true });
+    });
+  }
+  if (node.tagName === 'VIDEO') {
+    if (node.readyState >= 2) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      node.addEventListener('loadeddata', () => resolve(true), { once: true });
+      node.addEventListener('error', () => resolve(false), { once: true });
+      setTimeout(() => resolve(false), timeoutMs);
+    });
+  }
+  if (node.complete && node.naturalWidth) return Promise.resolve(true);
+  const loaded = node.decode
+    ? node.decode().then(() => true, () => false)
+    : new Promise((resolve) => {
+        node.addEventListener('load', () => resolve(true), { once: true });
+        node.addEventListener('error', () => resolve(false), { once: true });
+      });
+  return Promise.race([loaded, new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs))]);
+}
+
 (async () => {
+  bootMark('app_js');
   const cfg = await window.desktop.getConfig();
+  bootMark('config');
   usageList = await window.desktop.getUsage();
   extPages = cfg.pages || [];
   homeLayout = Array.isArray(cfg.homeLayout) && cfg.homeLayout.length ? cfg.homeLayout : cloneDefaultLayout();
@@ -2575,7 +2617,9 @@ document.addEventListener('keyup', (e) => {
   videoOrder = cfg.videoApps || null;
   musicApps = cfg.musicApps || null;
   appsData = await loadApps();
+  bootMark('apps');
   const st = await window.desktop.getSettings();
+  bootMark('settings');
   applySettings(st);
   populateSettings(st);
   // 页脚版本号以主进程为准（HTML 里只是兜底初值），避免与 package.json 漂移
@@ -2588,12 +2632,42 @@ document.addEventListener('keyup', (e) => {
   try { buildDock(); buildDrawer(); buildHome(); }
   catch (e) { console.error('[home] initial build failed:', e); }
   switchPage(Math.min(cfg.lastPage || 0, pages().length - 1));
+  bootMark('built');
+
+  // 首屏骨架就绪 = 壁纸已解码 + 卡片占位与基本布局已绘制 + 至少上屏一帧。
+  // 宿主收到 skeleton 即显示窗口，所以这里必须等到壁纸可见，否则用户先看到纯色再跳变。
+  const wallpaperOk = await wallpaperDecoded();
+  bootStats.wallpaper = wallpaperOk;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  bootMark('skeleton');
+  bootReport('skeleton');
+  // 首个核心交互可用：骨架之后的下一帧，事件监听与 bridge 通道均已生效
+  requestAnimationFrame(() => {
+    bootMark('interactive');
+    bootReport('interactive');
+  });
+
   // 图标兜底：主进程的 get-icons 会等到提取结束才返回，因此不依赖一次性的 icons-ready 广播是
   // 否被错过（缓存命中时它可能早于页面注册监听）；syncZoneIcons 只替换图标本体，重复调用无副作用
-  window.desktop.getIcons().then((map) => {
+  const iconsDone = window.desktop.getIcons().then((map) => {
+    bootMark('icons');
     if (!map || !Object.keys(map).length) return;
     icons = map;
     syncZoneIcons();
     buildHome();
   }).catch(() => {});
+
+  // 完整首屏：字体与图标都到位（任一迟迟未到也不让日志没有结论，4s 兜底）
+  let fullReported = false;
+  const reportFull = () => {
+    if (fullReported) return;
+    fullReported = true;
+    bootMark('full');
+    bootReport('full');
+  };
+  const fontsReady = document.fonts && document.fonts.ready
+    ? document.fonts.ready.then(() => bootMark('fonts')).catch(() => {})
+    : Promise.resolve();
+  Promise.all([fontsReady, iconsDone]).then(reportFull, reportFull);
+  setTimeout(reportFull, 4000);
 })();

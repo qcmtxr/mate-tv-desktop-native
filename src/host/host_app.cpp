@@ -25,6 +25,7 @@ bool HostApp::startup(HINSTANCE inst, const std::wstring& appRootW, HostEventSin
     logLine("[host] window creation failed");
     return false;
   }
+  logLine("[boot] window_create +" + std::to_string(nowMs() - bootStartMs()) + "ms");
 
   system_.setOwnerWindow(window_.hwnd());
 
@@ -198,6 +199,8 @@ void HostApp::quitApp() {
 // ==================== HostServices：窗口 ====================
 
 void HostApp::minimizeWindow() { window_.minimize(); }
+
+void HostApp::onBootStage(const std::string& stage) { webview_.onBootStage(stage); }
 
 void HostApp::restoreWindow(bool focus) {
   window_.restore(focus);
