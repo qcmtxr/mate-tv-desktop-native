@@ -392,6 +392,9 @@ JSValue jsHttpGet(JSContext* c, JSValueConst, int argc, JSValueConst* argv, int,
   uint32_t timeoutMs = 8000, maxBytes = 512 * 1024;
   if (argc > 2) JS_ToUint32(c, &timeoutMs, argv[2]);
   if (argc > 3) JS_ToUint32(c, &maxBytes, argv[3]);
+  // 第 5 参：仅本次请求显式使用的本机代理（如 http://127.0.0.1:7897）；空 = 直连。不读系统代理。
+  std::wstring proxy;
+  if (argc > 4) proxy = argStrW(c, argc, argv, 4);
 
   JSValue resolving[2] = {JS_UNDEFINED, JS_UNDEFINED};
   JSValue promise = JS_NewPromiseCapability(c, resolving);
@@ -401,7 +404,7 @@ JSValue jsHttpGet(JSContext* c, JSValueConst, int argc, JSValueConst* argv, int,
   // weak_ptr：工作线程可能在运行时析构之后才回调（shutdownHttp 有界等待后会 detach），
   // lock() 失败即放弃，绝不解引用已析构的运行时。
   std::weak_ptr<ScriptRuntime> rtWeak = self->runtime().weak_from_this();
-  self->host().httpGet(url, headers, timeoutMs, maxBytes, [rtWeak, resolveFn](HttpReply r) mutable {
+  self->host().httpGet(url, headers, timeoutMs, maxBytes, proxy, [rtWeak, resolveFn](HttpReply r) mutable {
     // 工作线程回调 → 切回 JS 线程再 resolve
     auto rt = rtWeak.lock();
     if (!rt) return;  // 运行时已释放，放弃本次回调
@@ -590,7 +593,7 @@ void JsNativeBridge::install() {
   def("getAutostart", jsGetAutostart, 0);
   def("setAutostart", jsSetAutostart, 1);
   def("pickWallpaperDialog", jsPickWallpaperDialog, 0);
-  def("httpGet", jsHttpGet, 4);
+  def("httpGet", jsHttpGet, 5);
   def("mediaAvailable", jsMediaAvailable, 0);
   def("mediaStart", jsMediaStart, 0);
   def("mediaStop", jsMediaStop, 0);

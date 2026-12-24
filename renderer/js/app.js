@@ -2395,16 +2395,16 @@ $('#set-check-update').addEventListener('click', async (e) => {
     btn.textContent = '发现新版';
     showConfirm(e.clientX, e.clientY, {
       title: '发现新版本 v' + r.latest,
-      desc: '当前 v' + r.current + '，前往 GitHub 下载安装包覆盖升级',
+      desc: '当前 v' + r.current + '，前往 GitHub 下载安装包覆盖升级' + (r.viaLocalProxy ? '（已通过本机已开启的加速器联网）' : ''),
       ok: '前往下载',
       fn: () => window.desktop.openReleasePage(),
     });
   } else if (r && r.ok) {
     btn.textContent = '已是最新';
-    toast('当前已是最新版本 v' + r.current);
+    toast('当前已是最新版本 v' + r.current + (r.viaLocalProxy ? '（已通过本机加速器）' : ''));
   } else {
     btn.textContent = '重试';
-    toast('检查更新失败，请稍后重试');
+    toast('检查更新失败，请自行开启加速器后重试');
   }
 });
 $('#set-pick-wall').addEventListener('click', () => window.desktop.pickWallpaper());
@@ -2659,11 +2659,13 @@ function wallpaperDecoded(timeoutMs = 600) {
   // 先用占位图标出首屏，不等图标提取；首屏构建异常不得中断后续的翻页与图标兜底
   try { buildDock(); buildDrawer(); buildHome(); }
   catch (e) { console.error('[home] initial build failed:', e); }
-  switchPage(Math.min(cfg.lastPage || 0, pages().length - 1));
+  const initialPage = Math.min(cfg.lastPage || 0, pages().length - 1);
+  lastSavedPage = initialPage; // 启动读到的值不需要回写：避免每次启动都多一次 lastPage 写盘，也避免与正在写入的其他设置抢合批
+  switchPage(initialPage);
   bootMark('built');
 
   // 首屏骨架就绪 = 壁纸已解码 + 卡片占位与基本布局已绘制 + 至少上屏一帧。
-  // 宿主收到 skeleton 即显示窗口，所以这里必须等到壁纸可见，否则用户先看到纯色再跳变。
+  // 仅作为启动观测点上报（窗口显示时机由宿主 nav_done 控制，skeleton 不会提前显示窗口）。
   const wallpaperOk = await wallpaperDecoded();
   bootStats.wallpaper = wallpaperOk;
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));

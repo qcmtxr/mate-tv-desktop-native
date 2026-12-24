@@ -1,4 +1,4 @@
-# 稳定性观察：常驻 N 秒，采样内存/线程/句柄，结束时优雅退出并检查 JS 异常
+﻿# 稳定性观察：常驻 N 秒，采样内存/线程/句柄，结束时优雅退出并检查 JS 异常
 # 用法: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stability_run.ps1 [-Seconds 180]
 param([int]$Seconds = 180)
 $ErrorActionPreference = "Stop"

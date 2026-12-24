@@ -4,9 +4,10 @@
 
   const pending = new Map();
   const listeners = new Map();
-  // 周期推送型通道：页面订阅可能晚于宿主推送（尤其故障恢复后重新导航），
-  // 这里缓存最后一次值，订阅时立即回放，避免音乐卡片一直空着等下一条消息。
-  const REPLAY_CHANNELS = new Set(['media-state', 'media-progress']);
+  // 周期推送型/一次性状态通道：页面订阅可能晚于宿主推送（尤其故障恢复后重新导航，
+  // 或后台重扫在首屏脚本订阅前就完成），这里缓存最后一次值，订阅时立即回放。
+  // apps-updated 必须回放：首屏加载期间宿主就可能完成重扫并推送，晚订阅的页面会永远漏掉。
+  const REPLAY_CHANNELS = new Set(['media-state', 'media-progress', 'apps-updated']);
   const lastByChannel = new Map();
   let seq = 1;
 
@@ -114,6 +115,8 @@
     onIconsReady: (cb) => subscribe('icons-ready', cb),
     // 后台重扫发现应用列表变化（首帧用的是磁盘缓存里的上一次结果）
     onAppsUpdated: (cb) => subscribe('apps-updated', cb),
+    // 宿主网络代理层（仅白名单外网 GET：天气/定位）；渲染层本身无直接联网权限（CSP connect-src 'none'）
+    httpGet: (url, timeoutMs) => invoke('http-get', url, timeoutMs),
     getMediaState: () => invoke('get-media-state'),
     onMediaState: (cb) => subscribe('media-state', cb),
     onMediaProgress: (cb) => subscribe('media-progress', cb),

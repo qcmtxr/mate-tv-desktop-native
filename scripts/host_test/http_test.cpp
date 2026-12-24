@@ -23,7 +23,7 @@ struct Result {
 static bool fetch(SystemManager& sm, const wchar_t* url, const std::string& headers, uint32_t timeoutMs,
                   size_t maxBytes, int waitMs, Result& out) {
   uint64_t t0 = tickMs();
-  sm.httpGet(url, headers, timeoutMs, maxBytes, [&out, t0](HttpReply r) {
+  sm.httpGet(url, headers, timeoutMs, maxBytes, L"", [&out, t0](HttpReply r) {
     out.reply = std::move(r);
     out.elapsedMs = tickMs() - t0;
     out.done.store(true);
@@ -88,7 +88,7 @@ int main() {
     // 5) shutdown 有界：3 个在途慢请求，shutdownHttp 必须在约 2s 上限内返回
     {
       for (int i = 0; i < 3; i++)
-        sm.httpGet(L"http://10.255.255.1/", "", 9000, 64 * 1024, [](HttpReply) {});
+        sm.httpGet(L"http://10.255.255.1/", "", 9000, 64 * 1024, L"", [](HttpReply) {});
       uint64_t t0 = tickMs();
       sm.shutdownHttp();
       uint64_t d = tickMs() - t0;

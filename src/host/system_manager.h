@@ -77,10 +77,12 @@ class SystemManager {
   std::wstring pickWallpaperDialog();
 
   // ---- 网络 ----
+  // 网络：网络层只走显式策略，不读也不依赖系统代理（WINHTTP_ACCESS_TYPE_NO_PROXY）。
+  // proxy 为空 = 直连；非空形如 "http://127.0.0.1:7897" = 仅本次请求显式经该本机代理（检查更新自启加速器用）。
   // 异步：在工作线程完成网络 IO，cb 在调用线程触发（由 Bridge 负责切回 JS 线程）。
   // 工作线程登记在册：完成即回收，退出时由 shutdownHttp() 有界等待。
   void httpGet(const std::wstring& url, const std::string& headers, uint32_t timeoutMs,
-               size_t maxBytes, HttpCallback cb);
+               size_t maxBytes, const std::wstring& proxy, HttpCallback cb);
   // 拆除：等待在途请求（最多约 2s），超时的放弃等待（进程即将退出）
   void shutdownHttp();
 

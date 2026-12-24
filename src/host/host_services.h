@@ -126,7 +126,7 @@ class HostServices {
   virtual bool setAutostart(bool enable) = 0;
   virtual std::wstring pickWallpaperDialog() = 0;
   virtual void httpGet(const std::wstring& url, const std::string& headers, uint32_t timeoutMs,
-                       size_t maxBytes, HttpCallback cb) = 0;
+                       size_t maxBytes, const std::wstring& proxy, HttpCallback cb) = 0;
 
   // ================= 媒体（MediaManager） =================
   virtual bool mediaAvailable() const = 0;

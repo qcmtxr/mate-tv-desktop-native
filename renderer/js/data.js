@@ -57,12 +57,20 @@ const GEO_SOURCES = [
 ];
 let weatherPlace = null; // 本会话内 IP 归属地只查一次，30 分钟一次的天气刷新不再重复打定位接口
 
+// 渲染层不直接联网：所有外网请求经 window.desktop.httpGet 交给宿主网络层（明文白名单，
+// 宿主 WinHTTP 直连，不走系统代理）。这里只解析 JSON。
+async function httpGetJson(url, timeoutMs) {
+  if (!window.desktop || typeof window.desktop.httpGet !== 'function') throw new Error('network unavailable');
+  const r = await window.desktop.httpGet(url, timeoutMs);
+  if (!r || r.status !== 200 || typeof r.body !== 'string') throw new Error('http ' + ((r && r.status) || 0));
+  return JSON.parse(r.body);
+}
+
 async function locateWeather() {
   for (const src of GEO_SOURCES) {
     try {
-      const res = await fetch(src.url, { signal: AbortSignal.timeout(5000) });
-      if (!res.ok) continue;
-      const place = src.pick(await res.json());
+      const data = await httpGetJson(src.url, 5000);
+      const place = src.pick(data);
       if (place) return place;
     } catch { /* 换下一个定位源 */ }
   }
@@ -73,9 +81,7 @@ export async function fetchWeather() {
   if (!weatherPlace) weatherPlace = await locateWeather();
   const { lat, lon, city } = weatherPlace;
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`weather http ${res.status}`);
-  const r = await res.json();
+  const r = await httpGetJson(url, 8000);
   if (!r || !r.current || !r.daily) throw new Error('weather bad payload');
   const [desc, icon] = WMO[r.current.weather_code] || ['未知', '🌡️'];
   return {

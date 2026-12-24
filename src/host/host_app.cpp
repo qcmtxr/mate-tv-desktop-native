@@ -399,8 +399,8 @@ bool HostApp::setAutostart(bool enable) { return system_.setAutostart(enable); }
 std::wstring HostApp::pickWallpaperDialog() { return system_.pickWallpaperDialog(); }
 
 void HostApp::httpGet(const std::wstring& url, const std::string& headers, uint32_t timeoutMs,
-                      size_t maxBytes, HttpCallback cb) {
-  system_.httpGet(url, headers, timeoutMs, maxBytes, std::move(cb));
+                      size_t maxBytes, const std::wstring& proxy, HttpCallback cb) {
+  system_.httpGet(url, headers, timeoutMs, maxBytes, proxy, std::move(cb));
 }
 
 // ==================== HostServices：媒体 ====================

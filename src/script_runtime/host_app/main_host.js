@@ -233,6 +233,25 @@ safeHandle('pick-wallpaper', async () => {
     win.webContents.send('wallpaper-changed', chosen);
   }
 });
+// ---------- 渲染层外网代理（网络层重做）：渲染层自身离线（CSP connect-src 'none'），
+// 天气/定位等只读 JSON 请求经白名单交给宿主 WinHTTP 直连（NO_PROXY，不走系统代理）。 ----------
+const RENDERER_HTTP_HOSTS = new Set(['api.open-meteo.com', 'api.bigdatacloud.net', 'get.geojs.io', 'api.ipapi.is']);
+safeHandle('http-get', async (_e, url, timeoutMs) => {
+  if (typeof url !== 'string' || url.length > 512) return { ok: false, status: 0, body: '', error: 'bad url' };
+  const m = /^https:\/\/([a-z0-9.-]+)(?:[/?#][^\s]*)?$/i.exec(url);
+  if (!m || !RENDERER_HTTP_HOSTS.has(m[1].toLowerCase())) {
+    console.warn('[net] blocked renderer url: ' + String(url).slice(0, 120));
+    return { ok: false, status: 0, body: '', error: 'blocked' };
+  }
+  const t = Math.max(1000, Math.min(10000, Number(timeoutMs) || 8000));
+  try {
+    const r = await N.httpGet(url, 'Accept: application/json', t, 256 * 1024, '');
+    return { ok: r.status === 200, status: r.status, body: r.body || '' };
+  } catch (err) {
+    console.warn('[net] http-get failed: ' + (err && err.message));
+    return { ok: false, status: 0, body: '', error: 'network' };
+  }
+});
 safeHandle('get-config', () => config);
 // 首屏阶段上报：宿主据此提前显示窗口并记录启动时间线（只接受已知阶段名）
 safeHandle('boot-stage', (_e, stage, detail) => {
@@ -439,17 +458,17 @@ let cleaned = false;
 function cleanupOnce() {
   if (cleaned) return;
   cleaned = true;
-  console.error('[cleanup] system.kill');
+  console.log('[cleanup] system.kill');
   try { system.kill(); } catch (e) { console.error('[cleanup] system.kill failed', e && e.message); }
-  console.error('[cleanup] media.kill');
+  console.log('[cleanup] media.kill');
   try { media.kill(); } catch (e) { console.error('[cleanup] media.kill failed', e && e.message); }
-  console.error('[cleanup] helper.kill');
+  console.log('[cleanup] helper.kill');
   try { helper.kill(); } catch (e) { console.error('[cleanup] helper.kill failed', e && e.message); }
-  console.error('[cleanup] taskbar');
+  console.log('[cleanup] taskbar');
   try { setTaskbarAutoHide(false); } catch (e) { console.error('[cleanup] taskbar failed', e && e.message); }
-  console.error('[cleanup] flush');
+  console.log('[cleanup] flush');
   try { configStore.flush(); } catch (e) { console.error('[cleanup] flush failed', e && e.message); }
-  console.error('[cleanup] done');
+  console.log('[cleanup] done');
 }
 function quitApp() {
   cleanupOnce();
@@ -531,4 +550,14 @@ globalThis.__startHostApp = () => {
   media.start();
   lap('end');
   console.log('[host] MateTV C++20 host started; apps ready');
+  // 测试探针：MATE_VERIFY_UPDATE_CMD=1 时启动后触发一次检查更新，把结果写入日志（含是否自动拉起加速器）
+  if (N.getEnv('MATE_VERIFY_UPDATE_CMD') === '1') {
+    setTimeout(() => {
+      try {
+        Promise.resolve(handlers.get('check-update')({ sender: webContents, senderFrame: { url: 'https://matetv.local/index.html' } }))
+          .then((r) => console.log('[probe] update ' + JSON.stringify(r)))
+          .catch((e) => console.error('[probe] update failed ' + (e && e.message)));
+      } catch (e) { console.error('[probe] update failed ' + (e && e.message)); }
+    }, 1500);
+  }
 };

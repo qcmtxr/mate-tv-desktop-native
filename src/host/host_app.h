@@ -112,7 +112,7 @@ class HostApp : public HostServices {
   bool setAutostart(bool enable) override;
   std::wstring pickWallpaperDialog() override;
   void httpGet(const std::wstring& url, const std::string& headers, uint32_t timeoutMs,
-               size_t maxBytes, HttpCallback cb) override;
+               size_t maxBytes, const std::wstring& proxy, HttpCallback cb) override;
 
   bool mediaAvailable() const override;
   void mediaStart() override;

@@ -1,7 +1,7 @@
-# 启动中间帧取证：冷启动后按固定间隔截全屏，用于人工检查首屏是否出现空白、
+﻿# 启动中间帧取证：冷启动后按固定间隔截全屏，用于人工检查首屏是否出现空白、
 # 字体跳变、图标补齐或闪黑。结果为逐帧 PNG，文件名带相对启动的毫秒数。
 #
-# 用法：pwsh -File scripts\boot_frames.ps1 [-Count 16] [-IntervalMs 150]
+# 用法：powershell -NoProfile -ExecutionPolicy Bypass -File scripts\boot_frames.ps1 [-Count 16] [-IntervalMs 150]
 param(
   [int]$Count = 16,
   [int]$IntervalMs = 150,

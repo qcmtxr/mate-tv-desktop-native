@@ -1,5 +1,5 @@
-# 关键开关落盘时序与失败反馈测试
-# 必须用 pwsh 7 运行：pwsh -File scripts/settings_persist_test.ps1 -Case all
+﻿# 关键开关落盘时序与失败反馈测试
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\settings_persist_test.ps1 -Case all
 # 时序判据来自宿主侧探针：MATE_VERIFY_SETTING_CMD 直写设置后立刻打一行 [probe] setting applied，
 # 脚本等到这一行就 Stop-Process -Force（不 flush、不走退出流程），等价于"用户改完设置，进程当场被杀"。
 param(

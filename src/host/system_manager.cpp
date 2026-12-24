@@ -462,9 +462,9 @@ std::wstring SystemManager::pickWallpaperDialog() {
 // ============================ 网络 ============================
 
 void SystemManager::httpGet(const std::wstring& url, const std::string& headers, uint32_t timeoutMs,
-                            size_t maxBytes, HttpCallback cb) {
+                            size_t maxBytes, const std::wstring& proxy, HttpCallback cb) {
   auto done = std::make_shared<std::atomic<bool>>(false);
-  std::thread worker([url, headers, timeoutMs, maxBytes, cb, done]() mutable {
+  std::thread worker([url, headers, timeoutMs, maxBytes, proxy, cb, done]() mutable {
     HttpReply reply;
     HINTERNET hSession = nullptr, hConn = nullptr, hReq = nullptr;
     do {
@@ -477,7 +477,15 @@ void SystemManager::httpGet(const std::wstring& url, const std::string& headers,
       uc.lpszUrlPath = pathBuf;
       uc.dwUrlPathLength = 8191;
       if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) break;
-      hSession = WinHttpOpen(L"MateTV-Desktop/0.2.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+      // 显式网络策略：绝不以 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY 读取系统代理。
+      // 直连用 NO_PROXY；仅当调用方显式传入本机代理（检查更新时自启的加速器）才走 NAMED_PROXY。
+      if (proxy.empty()) {
+        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.5", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
+                               WINHTTP_NO_PROXY_BYPASS, 0);
+      } else {
+        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.5", WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(),
+                               WINHTTP_NO_PROXY_BYPASS, 0);
+      }
       if (!hSession) break;
       WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
       hConn = WinHttpConnect(hSession, hostBuf, uc.nPort, 0);

@@ -30,7 +30,7 @@ module.exports = {
       fail(new Error('timeout'));
     }, timeoutMs + 500);
     state.timers.push(timer);
-    N.httpGet(String(url), headerLines, timeoutMs, 1024 * 1024).then((r) => {
+    N.httpGet(String(url), headerLines, timeoutMs, 1024 * 1024, opts.proxy ? String(opts.proxy) : '').then((r) => {
       if (state.done || state.destroyed) return;
       clearTimeout(timer);
       const status = r.status || 0;

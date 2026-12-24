@@ -59,6 +59,13 @@ class SchemeReg : public ICoreWebView2CustomSchemeRegistration {
 };
 
 // ---------- 环境选项（Options + Options4 自定义协议） ----------
+// 渲染层已彻底离线：CSP connect-src 'none'，页面不发起任何外网请求，WebView 只加载本地虚拟主机
+// （matetv.local）与 matetv-* 自定义协议。固定一个本机死端口代理，既完全脱离系统代理设置，
+// 又绕过 WebView2 "直连"首文档加载路径约 2.1s 的阻塞（2026-12-25 实测：显式固定 --proxy-server
+// 时导航约 0.15s，直连 / 跟随系统代理在无可用代理时约 2.13s；本地映射与自定义协议不经代理）。
+// 外网访问全部由宿主 WinHTTP 显式策略承担（见 SystemManager::httpGet）。
+constexpr const wchar_t* kLocalOnlyProxyArgs = L" --proxy-server=http://127.0.0.1:1";
+
 class EnvOptions : public ICoreWebView2EnvironmentOptions, public ICoreWebView2EnvironmentOptions4 {
  public:
   std::atomic<ULONG> ref{1};
@@ -69,14 +76,11 @@ class EnvOptions : public ICoreWebView2EnvironmentOptions, public ICoreWebView2E
   //  - 遮挡降频/后台节流仅视觉验证模式关闭（原版仅 SMOKE_TEST 关闭，生产保留
   //    Chromium 的遮挡降频与后台节流）。
   //  - force-device-scale-factor=1 与原版一致：整条链路跑在物理像素上。
-  //  - 不含任何代理参数（2026-12-24 产品决策）：旧基线沿用了原版的
-  //    `--no-proxy-server`，即强制直连、忽略系统代理。隔离实验显示"显式代理配置"
-  //    会让 WebView2 首份文档加载多等约 2.1s（窗口可见 3.24s → 1.18s），
-  //    去掉后 WebView2 改为跟随系统代理设置；本地映射页与 matetv-* 自定义 scheme
-  //    不经代理，只有天气等外网请求受影响。详见 docs 报告 §8.6。
+  //  - 代理：只允许本机死端口（kLocalOnlyProxyArgs），不读取、不依赖系统代理；页面离线。
   EnvOptions() {
     char b[8]{};
     std::wstring args = L"--force-device-scale-factor=1";
+    args += kLocalOnlyProxyArgs;
     if (GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
       args += L" --disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling"
               L" --disable-backgrounding-occluded-windows";
@@ -197,8 +201,7 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
     std::wstring domOut = out_ + L".json";
     // 设置写入探针（仅测试用）：MATE_VERIFY_SETTING_PROBE="lyrics=0" 时在抓快照前调用
     // 一次 setSetting 并读回，用来验证"页面写入 → 宿主保存 → 重载后重新读到"的完整链路。
-    std::string probeKey;
-    bool probeVal = false, probeOn = false;
+    bool probeOn = false;
     // 支持逗号分隔的多条写入（"lyrics=0,glow=0,lyrics=1"），用于构造连续快速切换
     std::vector<std::pair<std::string, bool>> probeOps;
     const std::string probeSpec = envStr("MATE_VERIFY_SETTING_PROBE");
@@ -219,11 +222,7 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
         if (comma == std::string::npos) break;
         pos = comma + 1;
       }
-      if (!probeOps.empty()) {
-        probeKey = probeOps.back().first;   // 快照里报告最后一条
-        probeVal = probeOps.back().second;
-        probeOn = true;
-      }
+      if (!probeOps.empty()) probeOn = true;
     }
 
     std::wstring probeJs;

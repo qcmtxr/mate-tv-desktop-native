@@ -1,5 +1,5 @@
 ﻿# WebView2 进程故障恢复测试：按故障类型分别验证恢复策略与业务状态。
-# 必须用 pwsh 7 运行：pwsh -File scripts/recovery_test.ps1 -Case browser [-WithMedia]
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\recovery_test.ps1 -Case browser [-WithMedia]
 # 退出用 WM_MT_QUIT（0x8003）：WM_CLOSE 在本应用里是最小化到托盘，不是退出。
 param(
     [ValidateSet("render", "browser", "browser-close", "repeat", "gpu", "normal", "settings", "settings-race", "gaveup")]
