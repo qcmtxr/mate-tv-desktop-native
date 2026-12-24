@@ -1,0 +1,152 @@
+// MateTV 桌面版 —— 进程入口与分层组合根。
+//
+// 分层（依赖方向自上而下，无循环）：
+//   Web (renderer/)                页面与 UI
+//   Bridge (src/bridge/)           WebView / QuickJS / Native 三方通信
+//   Host (src/host/)               Windows 原生能力（Win32 + WebView2 + 助手进程）
+//   ScriptRuntime (src/script_runtime/)  QuickJS + ModuleLoader + NodeCompatibility
+//   Common (src/common/)           最小共享原语
+//
+// 本文件只负责"装配"：创建各层对象、注入依赖、启动与按序释放。
+#include "common/common.h"
+#include "common/protocol.h"
+#include "host/host_app.h"
+#include "bridge/bridge.h"
+#include "script_runtime/js_engine.h"
+#include "script_runtime/module_loader.h"
+
+#include <windows.h>
+#include <shellapi.h>
+
+using namespace mt;
+
+namespace {
+
+// 宿主端业务 JS 的加载顺序：先垫片（NodeCompatibility），再组合根。
+const char* kPreludePath = "\\js\\nodecompat\\prelude.js";
+const char* kMainHostPath = "\\js\\main_host.js";
+
+// 以函数作用域求值宿主脚本，避免污染全局词法环境（与旧实现一致）。
+bool evalScriptFile(ScriptRuntime& runtime, const std::string& path) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) {
+    logLine("[boot] missing file " + path);
+    return false;
+  }
+  fseek(f, 0, SEEK_END);
+  long sz = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  std::string code(sz > 0 ? sz : 0, '\0');
+  if (sz > 0) fread(code.data(), 1, (size_t)sz, f);
+  fclose(f);
+  runtime.evalStr("(function(){\n" + code + "\n}).call(globalThis);\n//# sourceURL=" + path, path);
+  return true;
+}
+
+std::string toForwardSlashes(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) out.push_back(c == '\\' ? '/' : c);
+  return out;
+}
+
+} // namespace
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+  if (auto fn = (SetDpiCtxFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))
+    fn((HANDLE)(intptr_t)-4);  // PER_MONITOR_AWARE_V2
+
+  // 单实例：已有实例则唤醒并退出
+  HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\MateTVDesktopWin32HostMutex");
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    HWND prev = FindWindowW(kWindowClassName, nullptr);
+    if (prev) PostMessageW(prev, WM_MT_ACTIVATE, 0, 0);
+    if (mutex) CloseHandle(mutex);
+    return 0;
+  }
+
+  // 运行根目录 = 可执行文件所在目录（内含 renderer/ assets/ js/）
+  wchar_t exeBuf[MAX_PATH]{};
+  GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+  std::wstring exePath = exeBuf;
+  size_t bs = exePath.find_last_of(L'\\');
+  std::wstring appRootW = (bs == std::wstring::npos) ? L"." : exePath.substr(0, bs);
+  std::string appRootUtf8 = wideToUtf8(appRootW);
+
+  // ---- ScriptRuntime 层 ----
+  // 由 shared_ptr 持有：异步回调（网络/助手）用 weak_ptr 判定运行时是否存活，
+  // 避免退出后仍被工作线程解引用。
+  auto runtimeOwner = std::make_shared<ScriptRuntime>();
+  ScriptRuntime& runtime = *runtimeOwner;
+  if (!runtime.init(appRootUtf8)) {
+    logLine("[boot] script runtime init failed");
+    if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    CoUninitialize();
+    return 1;
+  }
+  ModuleLoader& modules = runtime.modules();
+  modules.registerBuiltin("fs", "fs.js");
+  modules.registerBuiltin("path", "path.js");
+  modules.registerBuiltin("os", "os.js");
+  modules.registerBuiltin("crypto", "crypto.js");
+  modules.registerBuiltin("electron", "electron.js");
+  modules.registerBuiltin("https", "https.js");
+
+  // ---- Host 层 ----
+  HostApp host;
+
+  // ---- Bridge 层 ----
+  Bridge bridge(runtime, host);
+  bridge.install();
+
+  // 运行时与宿主的两个泵回调（Host 不直接依赖 QuickJS）
+  host.setRuntimePumps([&runtime] { runtime.pumpFromMainThread(); },
+                       [&runtime] { runtime.pumpTimers(); });
+
+  runtime.setTaskPoster([&host] {
+    HWND w = host.windowHandle();
+    if (w) PostMessageW(w, WM_MT_JS_PUMP, 0, 0);
+  });
+  runtime.setTimerScheduler([&host](uint32_t delayMs) {
+    HWND w = host.windowHandle();
+    if (!w) return;
+    if (delayMs == 0) KillTimer(w, IDT_JS_TIMER);
+    else SetTimer(w, IDT_JS_TIMER, delayMs, nullptr);
+  });
+
+  if (!host.startup(hInst, appRootW, &bridge, &bridge.web())) {
+    logLine("[boot] host startup failed");
+    host.shutdown();
+    runtime.shutdown();
+    if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    CoUninitialize();
+    return 1;
+  }
+  // ---- 宿主端脚本：垫片 → 组合根 ----
+  evalScriptFile(runtime, appRootUtf8 + kPreludePath);
+  runtime.evalStr("globalThis.__appRoot = \"" + toForwardSlashes(appRootUtf8) + "\";", "<boot>");
+  evalScriptFile(runtime, appRootUtf8 + kMainHostPath);
+  runtime.callGlobal("__startHostApp", 0, nullptr);
+
+  // ---- 消息循环 ----
+  host.runMessageLoop();
+
+  // ---- 退出顺序：先通知宿主脚本收尾，再释放各层 ----
+  logLine("[quit] message loop ended");
+  runtime.callGlobal("__onShutdown", 0, nullptr);
+  logLine("[quit] __onShutdown done");
+  bridge.detachWebView();
+  host.shutdown();
+  logLine("[quit] host shutdown done");
+  runtime.shutdown();
+  logLine("[quit] runtime shutdown done");
+
+  if (mutex) {
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+  }
+  CoUninitialize();
+  return 0;
+}

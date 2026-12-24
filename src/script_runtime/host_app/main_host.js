@@ -1,0 +1,425 @@
+'use strict';
+// QuickJS 宿主组合根：对应 Electron 版 main.js 的全部业务编排与安全校验，窗口/渲染层替换为 WebView2。
+
+const R = (name) => __requireHost('./modules/' + name);
+const {
+  createConfig, SETTING_BOOL, SETTING_INT, SETTING_LIST,
+  MAX_PATH_LEN, MAX_NAME_LEN,
+  isStr, clampInt, stripCtrl, validPathList, sanitizePages, sanitizeHomeLayout,
+  fullscreenOn: isFullscreen, currentSettings: buildSettings,
+} = R('config');
+const { createWin32 } = R('win32');
+const { createMedia } = R('media');
+const { createApps } = R('apps');
+const { createSystem } = R('system');
+const { createLyrics } = R('lyrics');
+const { createHelper } = R('helper');
+const { createUpdate } = R('update');
+
+const N = globalThis.__native;
+const APP_VERSION = '0.2.5';
+const ALLOWED_URI_SCHEMES = ['ms-settings:'];
+const ICON_SCHEME = 'matetv-icon';
+const WALLPAPER_SCHEME = 'matetv-wallpaper';
+
+const path = __requireHost('path');
+
+// ---------- app 对象替身 ----------
+const appState = { userData: N.getEnv('APPDATA') + '\\mate-tv-desktop' };
+const app = {
+  getPath(name) {
+    if (name === 'appData') return N.getEnv('APPDATA');
+    if (name === 'userData') return appState.userData;
+    return '';
+  },
+  setPath(name, v) { if (name === 'userData') appState.userData = v; },
+  getVersion: () => APP_VERSION,
+  getName: () => 'mate-tv-desktop',
+  getLoginItemSettings: () => ({ openAtLogin: N.getAutostart() }),
+  setLoginItemSettings: (o) => { N.setAutostart(!!(o && o.openAtLogin)); },
+  quit: () => quitApp(),
+};
+
+// ---------- 配置与窗口替身 ----------
+const configStore = createConfig(app);
+const { config, saveConfig } = configStore;
+if ('notifications' in config || 'notifRead' in config) {
+  delete config.notifications; delete config.notifRead; saveConfig();
+}
+const fullscreenOn = () => isFullscreen(config);
+function taskbarBaseline(current) {
+  if (typeof config.taskbarOriginalState !== 'number') {
+    config.taskbarOriginalState = current;
+    configStore.writeConfigNow();
+  }
+  return config.taskbarOriginalState;
+}
+
+const winListeners = new Map();
+function onWin(ev, fn, once) {
+  if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+  winListeners.get(ev).add(fn);
+}
+function emitWin(ev) {
+  const s = winListeners.get(ev);
+  if (!s) return;
+  for (const fn of [...s]) { try { fn(); } catch (e) { console.error('[win] event cb error', ev, e.message); } }
+}
+
+const loadOnceListeners = [];
+const webContents = {
+  send(channel, payload) {
+    try { N.postToWeb(JSON.stringify({ kind: 'event', channel, payload: payload === undefined ? null : payload })); }
+    catch (e) { console.error('[webContents] serialize failed', channel, e.message); }
+  },
+  isLoading: () => N.isLoading(),
+  isDestroyed: () => false,
+  on(ev, fn) { if (ev === 'did-finish-load') loadOnceListeners.push(fn); },
+  once(ev, fn) { if (ev === 'did-finish-load') loadOnceListeners.push(fn); },
+};
+
+const win = {
+  isDestroyed: () => false,
+  isMinimized: () => N.isMinimized(),
+  isVisible: () => N.isVisible(),
+  isFocused: () => N.isFocused(),
+  minimize: () => N.minimizeWindow(),
+  restore: () => N.restoreWindowNoFocus(),
+  show: () => N.showWindow(),
+  focus: () => N.focusWindow(),
+  on: onWin,
+  once: onWin,
+  webContents,
+};
+
+const win32 = createWin32({
+  screen: null, getWindow: () => win, isFullscreen: fullscreenOn, getTaskbarBaseline: taskbarBaseline,
+});
+const { sendToBottom, fillScreen, displayInfo, setTaskbarAutoHide, resizeAll, applyFullscreen, activateRunningWindow } = win32;
+
+// ---------- IPC 注册（主进程侧同样做来源与参数校验；来源已由 C++ 校验 https://matetv.local/ 主框架） ----------
+const handlers = new Map();
+function safeHandle(channel, handler) { handlers.set(channel, handler); }
+const ALLOWED_URI_SCHEMES_LOCAL = ALLOWED_URI_SCHEMES;
+
+safeHandle('get-display-info', () => displayInfo());
+
+function currentSettings() {
+  return buildSettings(config, app.getLoginItemSettings().openAtLogin);
+}
+function setSetting(key, val) {
+  if (SETTING_BOOL.has(key)) {
+    if (typeof val !== 'boolean') return currentSettings();
+    if (key === 'autostart') app.setLoginItemSettings({ openAtLogin: val });
+    else if (key === 'fullscreen') { config.fullscreen = val; delete config.hideTaskbar; saveConfig(config); applyFullscreen(); }
+    else { config[key] = val; saveConfig(config); }
+  } else if (SETTING_INT.has(key)) {
+    const n = clampInt(val, 0, 1024);
+    if (n === null) return currentSettings();
+    config[key] = n;
+    saveConfig(config);
+  } else if (SETTING_LIST.has(key)) {
+    const list = validPathList(val);
+    if (list === undefined) return currentSettings();
+    config[key] = list;
+    saveConfig(config);
+  } else if (key === 'homeLayout') {
+    const layout = sanitizeHomeLayout(val);
+    if (layout === null) return currentSettings();
+    config.homeLayout = layout;
+    saveConfig(config);
+  } else {
+    return currentSettings();
+  }
+  if (key === 'lastPage') return currentSettings();
+  const s = currentSettings();
+  win.webContents.send('settings-changed', s);
+  return s;
+}
+safeHandle('get-settings', currentSettings);
+safeHandle('set-setting', (_e, key, val) => setSetting(key, val));
+
+// ---------- 内置壁纸 ----------
+const WALLPAPER_PRESETS = [
+  { id: 'ridge-dusk', name: '暮色山脊', file: 'ridge-dusk.jpg' },
+  { id: 'alpine-sunrise', name: '日照金山', file: 'alpine-sunrise.jpg' },
+  { id: 'milky-way', name: '星河山峦', file: 'milky-way.jpg' },
+  { id: 'alpine-river', name: '冰川河谷', file: 'alpine-river.jpg' },
+  { id: 'huizhou-village', name: '徽州秋色', file: 'huizhou-village.jpg' },
+];
+const fsMod = __requireHost('fs');
+const presetWallpaperDir = () => path.join(app.getPath('userData'), 'wallpapers');
+const presetPath = (p) => path.join(presetWallpaperDir(), p.file);
+const APP_ROOT_FS = (globalThis.__appRoot || '.').replace(/\//g, '\\');
+function installPresetWallpapers() {
+  const src = path.join(APP_ROOT_FS, 'assets', 'wallpapers');
+  const dst = presetWallpaperDir();
+  try { fsMod.mkdirSync(dst, { recursive: true }); } catch (e) { console.error('[wallpaper] preset dir failed', e.message); return; }
+  for (const p of WALLPAPER_PRESETS) {
+    const target = path.join(dst, p.file);
+    if (fsMod.existsSync(target)) continue;
+    try { fsMod.copyFileSync(path.join(src, p.file), target); }
+    catch (e) { console.warn('[wallpaper] preset copy failed', p.id, e.message); }
+  }
+  if (!process.env.SMOKE_TEST && !config.wallpaper) {
+    const first = presetPath(WALLPAPER_PRESETS[0]);
+    if (fsMod.existsSync(first)) { config.wallpaper = first; saveConfig(config); }
+  }
+}
+safeHandle('get-wallpaper-presets', () => WALLPAPER_PRESETS.map((p) => {
+  const pth = presetPath(p);
+  if (!fsMod.existsSync(pth)) return null;
+  const st = fsMod.statSync(pth);
+  return { id: p.id, name: p.name, path: pth, url: `${WALLPAPER_SCHEME}://wp/?p=${encodeURIComponent(pth)}&v=${st.mtimeMs}` };
+}).filter(Boolean));
+safeHandle('set-wallpaper-preset', (_e, id) => {
+  const p = WALLPAPER_PRESETS.find((x) => x.id === id);
+  if (!p) return false;
+  const pth = presetPath(p);
+  if (!fsMod.existsSync(pth)) return false;
+  config.wallpaper = pth;
+  saveConfig(config);
+  win.webContents.send('wallpaper-changed', pth);
+  return true;
+});
+safeHandle('clear-wallpaper', () => {
+  const first = presetPath(WALLPAPER_PRESETS[0]);
+  if (fsMod.existsSync(first)) config.wallpaper = first;
+  else delete config.wallpaper;
+  saveConfig(config);
+  win.webContents.send('wallpaper-changed', config.wallpaper || null);
+});
+safeHandle('show-original-desktop', () => { win.minimize(); });
+safeHandle('quit', () => { setTimeout(() => quitApp(), 30); });
+safeHandle('pick-wallpaper', async () => {
+  const chosen = N.pickWallpaperDialog();
+  if (chosen) {
+    config.wallpaper = chosen;
+    saveConfig(config);
+    win.webContents.send('wallpaper-changed', chosen);
+  }
+});
+safeHandle('get-config', () => config);
+safeHandle('set-pages', (_e, pages) => {
+  const list = sanitizePages(pages);
+  if (list === null) return;
+  config.pages = list;
+  saveConfig(config);
+});
+safeHandle('edit-action', () => {}); // bridge.js 本地处理
+
+// ---------- 应用扫描与图标 ----------
+const apps = createApps({ app, getWindow: () => win, getSmoke: () => null, safeHandle, iconScheme: ICON_SCHEME });
+
+safeHandle('launch-app', async (_e, appPath, name) => {
+  if (!isStr(appPath) || !appPath) return false;
+  const isDrivePath = /^[a-zA-Z]:[\\/]/.test(appPath);
+  if (!isDrivePath) {
+    const scheme = appPath.match(/^([a-z][a-z0-9+.-]+:)/i);
+    if (scheme) {
+      if (!ALLOWED_URI_SCHEMES_LOCAL.includes(appPath.slice(0, scheme[1].length).toLowerCase())) {
+        console.warn('[ipc] blocked uri scheme: ' + scheme[1]);
+        return false;
+      }
+      N.shellOpen(appPath);
+      return true;
+    }
+  }
+  const hit = apps.scanApps().some((a) => a.path.toLowerCase() === appPath.toLowerCase());
+  if (!hit) { console.warn('[ipc] blocked path not in app scan: ' + appPath.slice(0, 120)); return false; }
+  const launchTarget = apps.launchTargetOf(appPath);
+  const activated = launchTarget && activateRunningWindow(launchTarget);
+  setTimeout(sendToBottom, 500);
+  if (activated) return '';
+  return N.shellOpen(appPath) ? '' : 'open failed';
+});
+safeHandle('open-music', () => { N.openMusicFolder(); });
+safeHandle('get-device-info', () => ({ hostname: N.hostname(), username: N.username() }));
+safeHandle('get-version', () => APP_VERSION);
+
+const helper = createHelper({ appRoot: APP_ROOT_FS });
+const system = createSystem({ getWindow: () => win, safeHandle, helper });
+const media = createMedia({ getWindow: () => win, safeHandle, pngEncode: apps.pngEncode, helper });
+createLyrics({ safeHandle, getConfig: () => config, version: APP_VERSION });
+createUpdate({ safeHandle, version: APP_VERSION, getSmoke: () => null });
+
+// ---------- 使用历史 ----------
+const isScheme = (p) => /^[a-z][a-z0-9+.-]+:/i.test(p);
+if (config.usage) {
+  for (const k of Object.keys(config.usage)) if (isScheme(k)) delete config.usage[k];
+  saveConfig(config);
+}
+if ((!config.usage || !Object.keys(config.usage).length) && config.recent && config.recent.length) {
+  config.usage = config.usage || {};
+  for (const r of config.recent) if (!isScheme(r.path) && !config.usage[r.path]) config.usage[r.path] = { name: r.name, count: 1, ts: 0 };
+  saveConfig(config);
+}
+if (config.recent) { delete config.recent; saveConfig(config); }
+safeHandle('record-usage', (_e, u) => {
+  if (!u || typeof u !== 'object') return;
+  const p = u.path, n = u.name;
+  if (!isStr(p) || !p || p.length > MAX_PATH_LEN) return;
+  if (isScheme(p)) return;
+  const name = isStr(n) ? stripCtrl(n).slice(0, MAX_NAME_LEN) : '';
+  config.usage = config.usage || {};
+  const prev = config.usage[p];
+  config.usage[p] = { name: name || (prev ? prev.name : ''), count: (prev ? prev.count : 0) + 1, ts: Date.now() };
+  saveConfig(config);
+  win.webContents.send('usage-changed');
+});
+safeHandle('get-usage', () => Object.entries(config.usage || {})
+  .map(([p, u]) => ({ path: p, ...u }))
+  .sort((a, b) => b.ts - a.ts)
+  .slice(0, 12));
+safeHandle('remove-usage', (_e, p) => {
+  if (config.usage && config.usage[p]) { delete config.usage[p]; saveConfig(config); win.webContents.send('usage-changed'); }
+});
+
+function wallpaperMeta() {
+  if (!config.wallpaper || !fsMod.existsSync(config.wallpaper)) return null;
+  let st;
+  try { st = fsMod.statSync(config.wallpaper); } catch { return null; }
+  const ext = path.extname(config.wallpaper).toLowerCase();
+  return {
+    url: `${WALLPAPER_SCHEME}://wp/?p=${encodeURIComponent(config.wallpaper)}&v=${st.mtimeMs}`,
+    isVideo: ext === '.mp4' || ext === '.webm',
+  };
+}
+safeHandle('get-wallpaper-data', wallpaperMeta);
+
+// ---------- 自定义协议资源策略（供 C++ WebResourceRequested 同步查询） ----------
+function normPathLower(p) { return String(p || '').replace(/\//g, '\\').toLowerCase(); }
+function mimeForFile(p) {
+  const ext = path.extname(p).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.mp4') return 'video/mp4';
+  if (ext === '.webm') return 'video/webm';
+  return 'application/octet-stream';
+}
+globalThis.__resourcePath = (kind, p) => {
+  if (kind === 1) {
+    if (!p) return { reason: 'forbidden' };
+    const allowed = new Set([config.wallpaper, ...WALLPAPER_PRESETS.map(presetPath)].filter(Boolean).map(normPathLower));
+    if (!allowed.has(normPathLower(p))) return { reason: 'forbidden' };
+    if (!fsMod.existsSync(p)) return { reason: 'notfound' };
+    return { file: p, contentType: mimeForFile(p) };
+  }
+  const cache = apps.iconCache;
+  if (!cache || !cache.allowed.has(String(p).toLowerCase())) return { reason: 'forbidden' };
+  const f = path.join(cache.dir, cache.idOf(p) + '.png');
+  if (!fsMod.existsSync(f)) return { reason: 'notfound' };
+  return { file: f, contentType: 'image/png' };
+};
+
+// ---------- 消息桥、窗口事件、托盘与热键回调 ----------
+globalThis.__onWebMessage = (jsonText) => {
+  let msg;
+  try { msg = JSON.parse(jsonText); } catch { return; }
+  if (!msg || msg.kind !== 'invoke') return;
+  const fn = handlers.get(msg.channel);
+  const id = msg.id;
+  const reply = (val) => {
+    try { N.postToWeb(JSON.stringify({ kind: 'reply', id, result: val === undefined ? null : val })); } catch {}
+  };
+  if (!fn) { reply(null); return; }
+  const args = Array.isArray(msg.args) ? msg.args : [];
+  Promise.resolve()
+    .then(() => fn({ sender: webContents, senderFrame: { url: 'https://matetv.local/index.html' } }, ...args))
+    .then((res) => reply(res === undefined ? null : res), (err) => {
+      console.error('[ipc] handler error ' + msg.channel + ': ' + (err && (err.stack || err.message) || err));
+      reply(null);
+    });
+};
+
+globalThis.__onNavigationCompleted = () => {
+  while (loadOnceListeners.length) { const fn = loadOnceListeners.shift(); try { fn(); } catch {} }
+};
+globalThis.__onPageLoadFailed = (code) => { console.error('[webview] page load failed ' + code); };
+globalThis.__onWindowEvent = (ev) => {
+  if (ev === 'focus' || ev === 'blur') {
+    sendToBottom();
+    emitWin(ev);
+  } else if (ev === 'show') {
+    emitWin('show');
+  } else if (ev === 'display-change' || ev === 'resume') {
+    resizeAll();
+  }
+};
+globalThis.__onHotkey = (idStr) => {
+  if (idStr === '1') {
+    win.restore(); win.show(); win.focus(); sendToBottom();
+  } else if (idStr === '2') {
+    if (win.isMinimized() || !win.isVisible()) { win.restore(); win.show(); sendToBottom(); }
+    else win.minimize();
+  }
+};
+
+let trayOpenFlag = false;
+globalThis.__onTrayClick = (msgCode) => {
+  if (msgCode === 'right') { // 右键打开菜单
+    const s = currentSettings();
+    const items = [
+      { label: '显示 MateTV 桌面' },
+      { label: 'MateTV 设置' },
+      { label: '显示原桌面 (Win+D)' },
+      { label: '选择壁纸…' },
+      { label: '毛玻璃高斯模糊', checked: !!s.glass },
+      { label: '开机自启', checked: !!s.autostart },
+      { sep: true },
+      { label: '退出' },
+    ];
+    const sel = N.trayPopup(items);
+    if (sel === 0) { win.restore(); win.show(); sendToBottom(); }
+    else if (sel === 1) { win.restore(); win.show(); setTimeout(() => win.webContents.send('open-settings'), 120); }
+    else if (sel === 2) { win.minimize(); }
+    else if (sel === 3) { handlers.get('pick-wallpaper')({}); }
+    else if (sel === 4) { setSetting('glass', !s.glass); }
+    else if (sel === 5) { setSetting('autostart', !s.autostart); }
+    else if (sel === 7) { quitApp(); }
+  } else if (msgCode === 'left') { // 左键：显示桌面
+    win.restore(); win.show(); sendToBottom();
+  }
+};
+
+let cleaned = false;
+function cleanupOnce() {
+  if (cleaned) return;
+  cleaned = true;
+  console.error('[cleanup] system.kill');
+  try { system.kill(); } catch (e) { console.error('[cleanup] system.kill failed', e && e.message); }
+  console.error('[cleanup] media.kill');
+  try { media.kill(); } catch (e) { console.error('[cleanup] media.kill failed', e && e.message); }
+  console.error('[cleanup] helper.kill');
+  try { helper.kill(); } catch (e) { console.error('[cleanup] helper.kill failed', e && e.message); }
+  console.error('[cleanup] taskbar');
+  try { setTaskbarAutoHide(false); } catch (e) { console.error('[cleanup] taskbar failed', e && e.message); }
+  console.error('[cleanup] flush');
+  try { configStore.flush(); } catch (e) { console.error('[cleanup] flush failed', e && e.message); }
+  console.error('[cleanup] done');
+}
+function quitApp() {
+  cleanupOnce();
+  N.quitNow();
+}
+globalThis.__onShutdown = () => cleanupOnce();
+
+// ---------- 启动 ----------
+globalThis.__startHostApp = () => {
+  installPresetWallpapers();
+  if (process.env.SMOKE_TEST && process.env.SMOKE_KEEP_GLASS !== '1') config.glass = false;
+  if (process.env.SMOKE_TEST) config.fullscreen = false;
+  if (fullscreenOn()) setTaskbarAutoHide(true);
+  applyFullscreen();
+  apps.extractIcons(apps.scanApps()).then(() => {
+    console.log('[host] icon extraction finished');
+  }).catch((e) => {
+    console.error('[icons] extract crashed:', e && e.message);
+    apps.abortIcons();
+  });
+  system.bindWindow(win);
+  media.start();
+  console.log('[host] MateTV C++20 host started; apps ready');
+};

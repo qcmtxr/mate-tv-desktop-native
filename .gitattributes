@@ -1,0 +1,12 @@
+# 统一按 LF 存储，避免 Windows 上 CRLF 转换污染 diff
+* text=auto eol=lf
+
+# 二进制资源不做换行转换
+*.ttf binary
+*.ico binary
+*.png binary
+*.exe binary
+*.dll binary
+*.nupkg binary
+*.tar.xz binary
+*.zip binary

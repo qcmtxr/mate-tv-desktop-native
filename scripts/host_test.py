@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Host 层单元测试驱动：编译并运行 NativeHelper 崩溃重启路径测试。
+
+复用 build/obj/host/native_helper.o（产品同一份实现）与 scripts/host_test/helper_stub.cpp。
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, "build")
+OUT = os.path.join(BUILD, "host_test")
+OBJ = os.path.join(BUILD, "obj", "host", "native_helper.o")
+OBJ_SYS = os.path.join(BUILD, "obj", "host", "system_manager.o")
+
+
+def gxx():
+    for c in (os.path.join(os.path.dirname(ROOT), ".toolchain", "mingw64", "bin", "g++.exe"),
+              r"D:\mingw64\bin\g++.exe"):
+        if os.path.exists(c):
+            return c
+    sys.exit("g++ not found")
+
+
+def main():
+    if not os.path.exists(OBJ) or not os.path.exists(OBJ_SYS):
+        sys.exit("缺少 build/obj/host/*.o，先跑 python scripts/build.py")
+    os.makedirs(OUT, exist_ok=True)
+    app_root = os.path.join(OUT, "app")
+    scripts = os.path.join(app_root, "scripts")
+    os.makedirs(scripts, exist_ok=True)
+    common = ["-std=c++20", "-O2", "-DUNICODE", "-D_UNICODE", "-D_CRT_SECURE_NO_WARNINGS",
+              "-I", os.path.join(ROOT, "src")]
+    stub = os.path.join(scripts, "matetv-helper.exe")
+    test = os.path.join(OUT, "helper_restart_test.exe")
+    http_test = os.path.join(OUT, "http_test.exe")
+    steps = [
+        [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "helper_stub.cpp"), "-o", stub, "-static"],
+        [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "helper_restart_test.cpp"), OBJ,
+         "-o", test, "-static", "-lpthread"],
+        [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "http_test.cpp"), OBJ_SYS,
+         "-o", http_test, "-static", "-lwinhttp", "-lurlmon", "-lole32", "-luuid", "-lshell32", "-lgdi32",
+         "-lgdiplus", "-lshlwapi", "-lbcrypt", "-lpthread"],
+    ]
+    for cmd in steps:
+        r = subprocess.run(cmd, cwd=ROOT)
+        if r.returncode != 0:
+            sys.exit("compile failed")
+    p = subprocess.run([test, app_root], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=120)
+    print(p.stdout or "", end="")
+    if p.stderr:
+        print(p.stderr, file=sys.stderr)
+    if p.returncode != 0:
+        return p.returncode
+    # 网络契约测试（真实 WinHTTP，需联网；失败会带具体状态码）
+    q = subprocess.run([http_test], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=180)
+    print(q.stdout or "", end="")
+    if q.stderr:
+        print(q.stderr, file=sys.stderr)
+    return q.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

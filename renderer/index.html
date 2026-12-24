@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: matetv-wallpaper: matetv-icon:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.open-meteo.com https://api.bigdatacloud.net https://get.geojs.io https://api.ipapi.is matetv-wallpaper:; media-src 'self' data: matetv-wallpaper:;" />
+  <title>MateTV Desktop</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute"><defs><clipPath id="hmos-icon-mask" clipPathUnits="objectBoundingBox"><path d="M1 0.5L0.9997 0.6108L0.9988 0.6565L0.9973 0.6915L0.9952 0.7208L0.9925 0.7465L0.9891 0.7694L0.9852 0.7902L0.9806 0.8093L0.9754 0.8269L0.9696 0.8433L0.9631 0.8585L0.9559 0.8727L0.9481 0.8859L0.9396 0.8982L0.9304 0.9097L0.9204 0.9204L0.9097 0.9304L0.8982 0.9396L0.8859 0.9481L0.8727 0.9559L0.8585 0.9631L0.8433 0.9696L0.8269 0.9754L0.8093 0.9806L0.7902 0.9852L0.7694 0.9891L0.7465 0.9925L0.7208 0.9952L0.6915 0.9973L0.6565 0.9988L0.6108 0.9997L0.5 1L0.3892 0.9997L0.3435 0.9988L0.3085 0.9973L0.2792 0.9952L0.2535 0.9925L0.2306 0.9891L0.2098 0.9852L0.1907 0.9806L0.1731 0.9754L0.1567 0.9696L0.1415 0.9631L0.1273 0.9559L0.1141 0.9481L0.1018 0.9396L0.0903 0.9304L0.0796 0.9204L0.0696 0.9097L0.0604 0.8982L0.0519 0.8859L0.0441 0.8727L0.0369 0.8585L0.0304 0.8433L0.0246 0.8269L0.0194 0.8093L0.0148 0.7902L0.0109 0.7694L0.0075 0.7465L0.0048 0.7208L0.0027 0.6915L0.0012 0.6565L0.0003 0.6108L0 0.5L0.0003 0.3892L0.0012 0.3435L0.0027 0.3085L0.0048 0.2792L0.0075 0.2535L0.0109 0.2306L0.0148 0.2098L0.0194 0.1907L0.0246 0.1731L0.0304 0.1567L0.0369 0.1415L0.0441 0.1273L0.0519 0.1141L0.0604 0.1018L0.0696 0.0903L0.0796 0.0796L0.0903 0.0696L0.1018 0.0604L0.1141 0.0519L0.1273 0.0441L0.1415 0.0369L0.1567 0.0304L0.1731 0.0246L0.1907 0.0194L0.2098 0.0148L0.2306 0.0109L0.2535 0.0075L0.2792 0.0048L0.3085 0.0027L0.3435 0.0012L0.3892 0.0003L0.5 0L0.6108 0.0003L0.6565 0.0012L0.6915 0.0027L0.7208 0.0048L0.7465 0.0075L0.7694 0.0109L0.7902 0.0148L0.8093 0.0194L0.8269 0.0246L0.8433 0.0304L0.8585 0.0369L0.8727 0.0441L0.8859 0.0519L0.8982 0.0604L0.9097 0.0696L0.9204 0.0796L0.9304 0.0903L0.9396 0.1018L0.9481 0.1141L0.9559 0.1273L0.9631 0.1415L0.9696 0.1567L0.9754 0.1731L0.9806 0.1907L0.9852 0.2098L0.9891 0.2306L0.9925 0.2535L0.9952 0.2792L0.9973 0.3085L0.9988 0.3435L0.9997 0.3892Z"/></clipPath></defs></svg>
+  <!-- 壁纸层 -->
+  <div id="wallpaper" class="wallpaper-default"></div>
+  <div id="scrim"></div>
+  <!-- 追光光标：白点核心 + 光晕 -->
+  <div id="cursor-glow"></div>
+
+  <!-- 桌面 UI -->
+  <div id="ui">
+    <!-- 顶部状态栏：左上时间天气胶囊 / 右上状态图标 -->
+    <header id="statusbar">
+      <!-- 拓展页右上角的小玻璃时钟（只在非首页显示；首页用左上时间天气卡片） -->
+      <div id="ext-clock" hidden aria-label="当前时间"></div>
+      <div id="status-icons">
+        <button class="status-btn" id="btn-search" title="全局搜索 (Ctrl+K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        </button>
+        <button class="status-btn" id="btn-network" title="网络">
+          <svg class="status-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10 10 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.2" r="1.1" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="status-btn" id="btn-control" title="控制中心">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2.2"/><circle cx="8" cy="16" r="2.2"/></svg>
+        </button>
+        <button id="avatar" class="avatar" title="Windows 账户" aria-label="Windows 账户"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M12.5 2C15.4 2 17.75 4.35 17.75 7.25C17.75 10.08 15.52 12.38 12.72 12.5L12.5 12.5L12.5 12.5C11.67 12.5 10.86 12.63 10.11 12.86L9.88 12.94C9.72 12.99 9.56 13.06 9.4 13.12C9.36 13.14 9.33 13.15 9.29 13.17L9.4 13.12C9.34 13.15 9.27 13.18 9.21 13.21L9.29 13.17C9.22 13.2 9.14 13.24 9.07 13.27L9.21 13.21C9.12 13.25 9.03 13.29 8.94 13.33L9.07 13.27C9 13.3 8.94 13.34 8.87 13.37L8.94 13.33C8.86 13.38 8.77 13.42 8.68 13.47L8.87 13.37C8.8 13.4 8.74 13.44 8.68 13.47C8.55 13.54 8.41 13.62 8.28 13.7C8.23 13.73 8.18 13.76 8.13 13.8C8.02 13.87 7.9 13.95 7.79 14.03C7.77 14.05 7.74 14.07 7.71 14.09L7.79 14.03C7.72 14.08 7.65 14.13 7.58 14.19L7.71 14.09C7.65 14.14 7.59 14.18 7.53 14.23L7.58 14.19C7.52 14.24 7.46 14.29 7.4 14.34L7.53 14.23C7.45 14.29 7.38 14.35 7.31 14.41L7.4 14.34C7.34 14.39 7.27 14.44 7.21 14.5L7.31 14.41C7.25 14.46 7.19 14.52 7.13 14.57L7.21 14.5C7.15 14.55 7.08 14.61 7.02 14.67L7.13 14.57C7.08 14.62 7.02 14.67 6.97 14.72L7.02 14.67C6.89 14.8 6.76 14.93 6.63 15.06C6.53 15.17 6.43 15.28 6.34 15.4C6.32 15.42 6.3 15.44 6.28 15.46L6.34 15.4C6.29 15.45 6.25 15.51 6.21 15.56L6.28 15.46C6.24 15.52 6.19 15.58 6.15 15.63L6.21 15.56C6.16 15.63 6.1 15.69 6.06 15.76L6.15 15.63C6.09 15.71 6.03 15.79 5.98 15.87L6.06 15.76C6 15.83 5.96 15.9 5.91 15.97L5.98 15.87C5.93 15.93 5.89 15.99 5.84 16.06L5.91 15.97C5.86 16.04 5.81 16.11 5.77 16.18L5.84 16.06C5.79 16.13 5.75 16.21 5.7 16.29L5.77 16.18C5.72 16.24 5.68 16.31 5.64 16.38L5.7 16.29C5.55 16.53 5.41 16.78 5.29 17.04C5.27 17.07 5.25 17.11 5.24 17.14L5.29 17.04C5.25 17.11 5.21 17.19 5.18 17.27L5.24 17.14C5.2 17.21 5.17 17.28 5.15 17.35L5.18 17.27C5.14 17.35 5.11 17.44 5.07 17.53L5.15 17.35C5.11 17.42 5.08 17.5 5.05 17.58L5.07 17.53C5.04 17.6 5.01 17.67 4.99 17.74L5.05 17.58C5.01 17.67 4.98 17.76 4.95 17.85L4.99 17.74C4.97 17.79 4.95 17.84 4.94 17.89L4.95 17.85C4.83 18.2 4.73 18.55 4.66 18.91C4.65 18.96 4.64 19.02 4.63 19.07L4.66 18.91C4.64 18.99 4.63 19.08 4.61 19.17L4.63 19.07C4.61 19.16 4.6 19.24 4.58 19.33L4.61 19.17C4.59 19.26 4.58 19.36 4.57 19.45L4.58 19.33C4.57 19.41 4.56 19.49 4.55 19.57L4.57 19.45C4.56 19.53 4.55 19.61 4.54 19.69L4.55 19.57C4.54 19.67 4.53 19.77 4.52 19.87L4.54 19.69C4.52 19.87 4.51 20.05 4.5 20.23C4.5 20.32 4.5 20.41 4.5 20.49L4.5 20.23C4.5 20.32 4.5 20.41 4.5 20.5C4.5 20.91 4.16 21.25 3.75 21.25C3.34 21.25 3 20.91 3 20.5C3 20.3 3.01 20.1 3.02 19.91C3.02 19.86 3.02 19.81 3.03 19.76C3.03 19.72 3.04 19.67 3.04 19.63C3.04 19.59 3.05 19.54 3.05 19.49C3.06 19.44 3.06 19.39 3.07 19.33C3.08 19.3 3.08 19.26 3.08 19.23C3.12 18.94 3.17 18.67 3.23 18.39L3.24 18.37C3.27 18.24 3.3 18.12 3.34 17.99C3.35 17.93 3.37 17.87 3.39 17.8C3.39 17.78 3.4 17.76 3.41 17.75C3.43 17.68 3.45 17.62 3.47 17.55C3.48 17.51 3.49 17.48 3.5 17.44C3.52 17.39 3.54 17.35 3.55 17.3C3.57 17.26 3.58 17.22 3.6 17.18C3.66 17.01 3.73 16.85 3.8 16.69L3.8 16.68C3.89 16.47 3.99 16.26 4.1 16.06C4.13 16.01 4.15 15.96 4.18 15.91C4.19 15.89 4.21 15.86 4.22 15.84C4.24 15.8 4.27 15.75 4.29 15.71C4.32 15.67 4.34 15.62 4.37 15.58C4.39 15.55 4.41 15.52 4.43 15.49C4.47 15.42 4.52 15.34 4.57 15.27C4.65 15.15 4.73 15.04 4.81 14.92C4.83 14.9 4.85 14.87 4.87 14.84C4.96 14.72 5.05 14.6 5.15 14.48C5.17 14.45 5.19 14.43 5.22 14.4C5.25 14.36 5.29 14.31 5.33 14.27C5.36 14.24 5.38 14.21 5.4 14.19C5.45 14.13 5.5 14.07 5.56 14.02C5.56 14.01 5.57 14 5.58 14C5.76 13.8 5.95 13.61 6.16 13.43C6.2 13.39 6.25 13.34 6.3 13.3C6.32 13.28 6.34 13.27 6.36 13.25C6.41 13.21 6.46 13.17 6.51 13.13C6.54 13.1 6.56 13.08 6.59 13.06C6.61 13.04 6.64 13.02 6.67 13C6.73 12.95 6.79 12.91 6.85 12.86C6.86 12.85 6.88 12.84 6.89 12.83C6.94 12.79 6.99 12.76 7.04 12.72C7.07 12.71 7.09 12.69 7.12 12.67C7.2 12.62 7.27 12.57 7.35 12.52C7.39 12.49 7.43 12.47 7.47 12.44C7.51 12.42 7.54 12.39 7.58 12.37C7.6 12.36 7.63 12.34 7.65 12.33C7.71 12.29 7.77 12.26 7.84 12.22C7.85 12.21 7.86 12.21 7.88 12.2C7.94 12.16 8.01 12.13 8.07 12.09C8.1 12.08 8.13 12.06 8.16 12.05C8.2 12.02 8.25 12 8.3 11.98C8.32 11.97 8.35 11.95 8.37 11.94C8.71 11.78 9.07 11.63 9.43 11.51C8.11 10.55 7.25 9 7.25 7.25C7.25 4.35 9.6 2 12.5 2ZM16.63 11.94C19.81 13.48 22 16.73 22 20.5C22 20.91 21.66 21.25 21.25 21.25C20.84 21.25 20.5 20.91 20.5 20.5C20.5 16.99 18.24 14.01 15.1 12.93C15.66 12.68 16.17 12.34 16.63 11.94ZM12.5 3.5C10.43 3.5 8.75 5.18 8.75 7.25C8.75 9.32 10.43 11 12.5 11C14.57 11 16.25 9.32 16.25 7.25C16.25 5.18 14.57 3.5 12.5 3.5Z"/></svg></button>
+      </div>
+    </header>
+    <!-- 整理桌面：TV 编辑页面工具条（空白处长按确认键 / 桌面空白右键进入） -->
+    <div id="organize-bar" hidden>
+      <span class="ob-title">整理桌面</span>
+      <span class="ob-hint">长按图标拖动调整位置 · 松开自动保存</span>
+      <span class="ob-spacer"></span>
+      <button class="ob-btn" id="ob-cards" title="添加卡片 / 应用"><span class="ob-ico" data-ico="add"></span>卡片</button>
+      <button class="ob-btn" id="ob-dock" title="从全部应用选择常驻 Dock"><span class="ob-ico" data-ico="view_grid"></span>常驻 Dock</button>
+      <button class="ob-btn" id="ob-wall" title="更换壁纸"><span class="ob-ico" data-ico="folder"></span>壁纸</button>
+      <button class="ob-btn ob-done" id="ob-done" title="完成整理 (Esc)"><span class="ob-ico" data-ico="allread"></span>完成</button>
+    </div>
+    <!-- 左上时间天气胶囊（长按 / 右键可删除；config.showTimeWeather 持久化，恢复全部找回） -->
+    <div id="hero" role="button" tabindex="0" aria-label="时间天气（长按 / 右键打开菜单）">
+      <div class="hc-clock">
+        <div id="clock">--:--</div>
+        <div id="date-line"><span id="dl-date">--</span><span class="sep" id="dl-lunar"></span></div>
+      </div>
+      <div class="hc-div" aria-hidden="true"></div>
+      <div class="hc-weather">
+        <div class="hc-wrow">
+          <span id="dl-wicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16.5h9.2a3.3 3.3 0 0 0 .3-6.6A5.4 5.4 0 0 0 6.3 8.9 3.6 3.6 0 0 0 7 16.5z"/></svg></span>
+          <span id="dl-wtemp">--°</span>
+        </div>
+        <div id="dl-wdesc">--</div>
+      </div>
+    </div>
+
+    <!-- 多屏场景 -->
+    <main id="scenes">
+      <!-- 首页：bento 栅格（music 2 列 + 文件夹卡 1 列，按 homeLayout 动态装配） -->
+      <section class="scene active" data-scene="home">
+        <div id="home-row">
+          <!-- 音乐宽卡（v5，2 列，570×272）：Now Playing 构图（左 160 封面 / 右信息+两行常驻歌词+进度控制）；常驻节点，由 homeLayout 重排/隐藏 -->
+          <div class="home-wide home-music" id="home-music" data-home="music" tabindex="0" role="group" aria-label="音乐">
+            <div class="mc-art" id="music-art" aria-hidden="true">
+              <img class="mc-cover" id="music-cover" alt="" hidden />
+              <span class="mc-neutral" id="music-neutral" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg></span>
+              <span class="mc-record" id="music-record">
+                <img class="mc-app-icon" id="music-app-icon" alt="" hidden />
+                <span class="mc-record-note" id="music-record-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg></span>
+              </span>
+              <span class="mc-state-dot" id="music-state-dot" aria-hidden="true"></span>
+            </div>
+            <div class="mc-info">
+              <div class="mc-top"><span class="mc-pill" id="music-tag">未绑定</span></div>
+              <div class="mc-meta">
+                <div class="mc-name" id="music-name">音乐库</div>
+                <div class="mc-sub" id="music-sub">浏览本地音乐</div>
+              </div>
+              <div class="mc-lyrics-view" id="music-lyrics-view" hidden>
+                <div class="mc-lyrics" id="music-lyrics" data-mode="synced" aria-live="off">
+                  <div class="mc-lyric-line"></div>
+                  <div class="mc-lyric-line"></div>
+                  <div class="mc-lyric-line"></div>
+                  <div class="mc-lyric-line"></div>
+                  <div class="mc-lyric-line"></div>
+                </div>
+              </div>
+              <div class="mc-bottom">
+                <div class="mc-progress" id="music-progress" hidden>
+                  <span class="mc-time mc-time-cur" id="music-time">0:00</span>
+                  <div class="mc-bar" id="music-bar" role="progressbar" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="music-progress-fill"></i></div>
+                  <span class="mc-time mc-time-dur" id="music-duration"></span>
+                </div>
+                <div class="mc-actions">
+                  <button class="mc-btn mc-skip mc-prev" id="music-prev" type="button" title="上一首" aria-label="上一首" hidden><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 6h2.2v12H7zM19 6v12l-8.4-6z"/></svg></button>
+                  <button class="mc-btn mc-play" id="music-play" type="button" title="打开音乐应用" aria-label="打开音乐应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 16L16 8M9.5 8H16v6.5"/></svg></button>
+                  <button class="mc-btn mc-skip mc-next" id="music-next" type="button" title="下一首" aria-label="下一首" hidden><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14.8 6H17v12h-2.2zM5 6v12l8.4-6z"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 拓展页：一张和首页同语言的玻璃应用面板 -->
+      <section class="scene" data-scene="ext">
+        <div id="ext-panel">
+          <header id="ext-head">
+            <button id="ext-add-btn" type="button" title="添加应用"><span class="ext-add-ico" data-ico="add"></span><span>添加应用</span></button>
+          </header>
+          <div id="ext-grid" data-sort-zone="ext"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 首页文件夹卡模板（homeLayout 的 folder 实例：影视 / 常用统一 3×3，标题与数量由布局配置驱动） -->
+    <template id="tpl-card-folder">
+      <div class="home-square home-folder" data-home="folder" tabindex="0" role="group">
+        <div class="hf-grid"></div>
+      </div>
+    </template>
+
+    <!-- 屏幕切换指示条：小光点 + 添加拓展页 -->
+    <div id="scene-bar"></div>
+
+    <!-- 底部快捷操作栏：常用玻璃组 | 连接线 | 历史玻璃组 -->
+    <footer id="dock-wrap">
+      <nav id="dock">
+        <div id="dock-freq" class="dock-group" data-sort-zone="dock"></div>
+        <div class="dock-sep" id="dock-sep" hidden></div>
+        <div id="dock-recent" class="dock-group"></div>
+      </nav>
+    </footer>
+
+    <!-- 重命名小面板 -->
+    <div id="mini-prompt" hidden>
+      <input id="mini-input" type="text" maxlength="12" />
+      <button id="mini-ok">确定</button>
+    </div>
+
+    <!-- Toast（Vision 胶囊提示） -->
+    <div id="toast" hidden></div>
+
+    <!-- 全部应用抽屉（舞台内，跟随缩放） -->
+    <div id="drawer" hidden>
+      <div id="drawer-panel" class="glass-chip">
+        <div id="drawer-head">
+          <span id="drawer-title">全部应用</span>
+          <input id="drawer-search" type="text" placeholder="搜索应用…" />
+          <button id="drawer-close" title="关闭 (Esc)">✕</button>
+        </div>
+        <div id="drawer-grid"></div>
+      </div>
+    </div>
+
+    <!-- 控制中心（HarmonyOS 标题栏逻辑：滑杆=快捷设置） -->
+    <div id="control-pop" hidden>
+      <div class="pop-head"><span>控制中心</span><button class="pop-close" id="control-close"></button></div>
+      <div class="cc-group">系统快捷设置</div>
+      <div class="cc-grid">
+        <button class="cc-tile" id="cc-wifi"><span class="cc-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10 10 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.2" r="1.1" fill="currentColor" stroke="none"/></svg></span><span class="cc-name">WLAN</span><span class="cc-sub" id="cc-wifi-sub">--</span></button>
+        <button class="cc-tile" id="cc-bt"><span class="cc-ico" data-ico="bt"></span><span class="cc-name">蓝牙</span><span class="cc-sub" id="cc-bt-sub">--</span></button>
+        <button class="cc-tile" id="cc-eye"><span class="cc-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="cc-name">夜间光</span><span class="cc-sub">系统设置</span></button>
+        <button class="cc-tile" id="cc-dark"><span class="cc-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg></span><span class="cc-name">深色模式</span><span class="cc-sub">系统设置</span></button>
+      </div>
+      <div class="cc-group">显示与声音</div>
+      <div class="cc-slider"><span class="cc-sico" data-ico="bright_reduce"></span><input type="range" id="cc-brightness" min="0" max="100" value="50" /><span class="cc-sico" data-ico="bright_plus"></span></div>
+      <div class="cc-slider"><span class="cc-sico cc-vol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l4 3.4V6.6L7 10H4z"/><path d="M15 9.3a4 4 0 0 1 0 5.4M17.5 6.9a7.4 7.4 0 0 1 0 10.2"/></svg></span><input type="range" id="cc-volume" min="0" max="100" value="0" /><span class="cc-val" id="cc-vol-val">--</span></div>
+      <div class="cc-actions">
+        <button class="set-btn" id="cc-app-settings">MateTV 设置</button>
+        <button class="set-btn" id="cc-win-settings">Windows 设置</button>
+      </div>
+    </div>
+
+
+    <!-- 设置面板：三分类导航（外观 / 桌面 / 系统与隐私），仅内容区滚动 -->
+    <div id="settings" hidden>
+      <div id="settings-panel" class="glass-chip">
+        <div id="settings-head">
+          <span>MateTV 设置</span>
+          <button id="settings-close" title="关闭 (Esc)">✕</button>
+        </div>
+        <div id="settings-main">
+          <nav id="settings-nav" aria-label="设置分类">
+            <button class="set-nav-item is-active" data-cat="appearance">外观</button>
+            <button class="set-nav-item" data-cat="desktop">桌面</button>
+            <button class="set-nav-item" data-cat="system">系统与隐私</button>
+            <div id="settings-foot">v0.2.5</div>
+          </nav>
+          <div id="settings-content">
+            <section class="set-page" data-cat="appearance">
+              <div class="set-rows">
+                <div class="set-row set-wall-row">
+                  <div class="set-label-wrap"><div class="set-label">桌面壁纸</div><div class="set-desc">图片或视频背景</div></div>
+                  <div class="set-ctrl set-btn-row">
+                    <img id="set-thumb" alt="壁纸预览" />
+                    <button class="set-btn" id="set-pick-wall">选择壁纸…</button>
+                    <button class="set-btn" id="set-default-wall">恢复默认</button>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">毛玻璃效果</div><div class="set-desc">卡片与面板的磨砂效果</div></div>
+                  <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-glass" aria-label="毛玻璃效果" /><span></span></label></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">指针光晕</div><div class="set-desc">指针移动时的暖白光晕</div></div>
+                  <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-glow" aria-label="指针光晕" /><span></span></label></div>
+                </div>
+                <div class="set-presets" id="set-wall-presets" aria-label="内置壁纸"></div>
+              </div>
+            </section>
+            <section class="set-page" data-cat="desktop" hidden>
+              <div class="set-rows">
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">整理桌面</div><div class="set-desc">拖拽排序 Dock、影视卡与文件夹</div></div>
+                  <div class="set-ctrl"><button class="set-btn" id="set-organize">进入整理</button></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">恢复首页布局</div><div class="set-desc">找回已删除的卡片，恢复默认排列</div></div>
+                  <div class="set-ctrl"><button class="set-btn" id="set-restore-cards">恢复布局</button></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">开机自启</div><div class="set-desc">登录 Windows 后自动启动</div></div>
+                  <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-autostart" aria-label="开机自启" /><span></span></label></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">全屏模式</div><div class="set-desc">任务栏自动隐藏，退出时还原</div></div>
+                  <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-fullscreen" aria-label="全屏模式" /><span></span></label></div>
+                </div>
+              </div>
+            </section>
+            <section class="set-page" data-cat="system" hidden>
+              <div class="set-rows">
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">Windows 桌面</div><div class="set-desc">最小化 MateTV，回到原桌面</div></div>
+                  <div class="set-ctrl"><button class="set-btn" id="set-show-desktop">显示原桌面</button></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">Windows 设置</div><div class="set-desc">系统、网络与蓝牙设置</div></div>
+                  <div class="set-ctrl set-btn-row">
+                    <button class="set-btn" id="set-win-settings">全部设置</button>
+                    <button class="set-btn" id="set-win-network">网络</button>
+                    <button class="set-btn" id="set-win-bt">蓝牙</button>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">在线歌词匹配</div><div class="set-desc">联网匹配仅发送歌名、歌手、专辑、时长</div></div>
+                  <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-lyrics" aria-label="在线歌词匹配" /><span></span></label></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">天气与位置</div><div class="set-desc">按 IP 反查城市获取天气，关闭后停止联网</div></div>
+                  <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-show-weather" aria-label="天气与位置" /><span></span></label></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">重置外观设置</div><div class="set-desc">毛玻璃与光晕恢复默认，壁纸与布局不变</div></div>
+                  <div class="set-ctrl"><button class="set-btn" id="set-reset">重置…</button></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">检查更新</div><div class="set-desc">从 GitHub 获取最新版本</div></div>
+                  <div class="set-ctrl"><button class="set-btn" id="set-check-update">检查更新</button></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-label-wrap"><div class="set-label">退出 MateTV</div><div class="set-desc">还原任务栏设置并关闭托盘常驻</div></div>
+                  <div class="set-ctrl"><button class="set-btn" id="set-quit">退出</button></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全局搜索（Ctrl+K / 状态栏搜索）：4 个快捷入口 + 应用 / 功能 / 页面单行结果 -->
+    <div id="search-pop" hidden>
+      <div id="search-panel" class="glass-chip">
+        <div id="search-head">
+          <div id="search-field">
+            <span class="search-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></span>
+            <input id="search-input" type="text" placeholder="搜索应用、页面或功能…" autocomplete="off" spellcheck="false" />
+          </div>
+          <button id="search-close" title="关闭 (Esc)" aria-label="关闭搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="search-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/boot.js"></script>
+</body>
+</html>

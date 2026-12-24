@@ -1,0 +1,359 @@
+﻿# MateTV Desktop（重写版）项目汇报
+
+> 本文是给外部评审者（GPT）的完整上下文。读完后请基于本文事实给出建议，不需要假设你能看到代码。
+> 如果某处信息不足，请直接指出「需要补充哪一项」，不要用通用最佳实践代替对本项目的判断。
+
+---
+
+## 0. 三分钟版
+
+MateTV Desktop 是一款 Windows 桌面美化应用：把整屏当作壁纸层，在上面放一张音乐卡片（SMTC 媒体控制 + 歌词 + 封面）、时间天气、常用应用 Dock、控制中心、设置面板，窗口常驻桌面最底层，托盘 + 全局热键控制。
+
+原版是 Electron 应用（v0.2.5，141MB 安装包 / 250MB 解包）。当前重写版是**自研 C++ 宿主 + 内嵌 QuickJS 脚本运行时 + WebView2 渲染层**，单个 exe 4.51MB，整个 `bin/` 目录 41.75MB（其中 24.3MB 是中文字体）。
+
+已跑通的实测：冷启动到窗口可交互 3.3–4.0s；MateTV.exe 自身工作集恒定 29.5MB；**整棵进程树 482–502MB**（其中 7 个 msedgewebview2 子进程占 423–444MB）；常驻 180s 内存零增长、0 异常；退出 <1s；渲染进程被强杀后画面自动恢复（像素差 0.07%）。
+
+当前最想被外部视角检验的三件事：① 整树 490MB 内存是否可接受、有没有结构性优化空间；② 24.3MB 的字体与 41.75MB 的产物体积是否该继续压缩；③ 脚本运行时（自研 Node 兼容层）的边界划得对不对。
+
+---
+
+## 1. 项目定位
+
+- 形态：Windows 10/11 桌面应用，无边框铺满屏、常驻桌面最底层（`SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE)`），任务栏可通过 AppBar 自动隐藏。
+- 核心：一张音乐卡片（当前播放、封面、歌词、进度、上一首/播放/下一首），围绕它展开桌面组件。
+- 次要：时间天气胶囊、应用 Dock（含文件夹/壁纸/视频分类）、控制中心（WiFi/蓝牙/护眼/深色/亮度/音量）、设置面板、搜索、组织模式（拖拽排布卡片）。
+- 设计语言：HarmonyOS 风格，克制的毛玻璃（可关）、细腻描边、克制动画；文字可读性优先于透明效果。
+- 质量目标：达到成熟商业桌面软件的完成度（稳定性、视觉品质、性能、可维护性），不是功能演示。
+
+---
+
+## 2. 为什么重写，以及已排除的方案
+
+原版（Electron 0.2.5）的问题，也是重写的动因：
+- 体积：安装包 141MB，解包后主程序 250MB，`node_modules` 含 koffi 原生模块。
+- 内存与常驻成本：Electron 多进程模型在"常驻桌面"这个场景下成本偏高（本项目重写后整树仍有 490MB，主要是 WebView2，见 §8）。
+- 启动：Electron 冷启动慢，桌面常驻组件对启动时延敏感。
+- 原生能力要跨 FFI（koffi）：SMTC 媒体会话、任务栏 AppBar、窗口置底、托盘菜单、Shell 图标提取等都要经 FFI 绕一层，错误处理和生命周期都不好控。
+
+已评估并否决的替代方案：
+- **继续用 Electron / 换 Tauri**：仍带一个大运行时，且原生能力要么靠 FFI 要么靠插件，与"完全掌控宿主"的目标冲突。
+- **引入 Rust**：收益是内存安全与生态，但当前瓶颈不在语言，在于 UI 渲染层已经是 WebView2；引入 Rust 会把团队与工具链成本翻倍，收益不明确。明确不做。
+- **自研渲染引擎**：成本与风险远超收益，WebView2 已足够（系统自带、免分发、GPU 加速）。
+
+明确的架构约束（评审时请把这些当作既定前提，除非你有强证据说明它错）：
+- 不引入 Rust，不新增抽象层，不为"技术潮流"换栈。
+- 保持主进程 / 渲染层 / 数据层 / 系统交互的职责边界清晰。
+- 优先增量改进，不为了"看起来更现代"重写无关模块。
+
+---
+
+## 3. 技术栈与依赖
+
+| 层 | 选型 | 说明 |
+|---|---|---|
+| 宿主 | C++20，MinGW-w64 g++ 14.2.0（ucrt, posix 线程模型） | `-static` 链接，产物无 VC 运行时依赖 |
+| 脚本运行时 | QuickJS（vendored 于 `third_party/quickjs`，含 libregexp / libunicode / dtoa） | 单线程、单 context；自研 `node_compat` 兼容层 |
+| 渲染 | WebView2（Evergreen Runtime，SDK vendored 于 `third_party/webview2`） | `WebView2Loader.dll` 195KB 随包分发 |
+| 媒体 | 自研 `matetv-helper.exe`（2.89MB） | SMTC 会话 + 系统信息（音量/亮度/蓝牙/WiFi），JSON lines over stdio |
+| 网络 | WinHTTP（系统库） | 工作线程 + 回调切回 JS 线程 |
+| 构建 | `scripts/build.py`（g++ 直编 + 资源准备），`scripts/prepare_js.py` 生成 `bin/js` | 项目不是 git 仓库 |
+
+第三方只有 QuickJS 与 WebView2 SDK，没有包管理器依赖，没有 npm 生态参与运行时。
+
+---
+
+## 4. 架构：进程与线程模型
+
+```
+MateTV.exe（单进程）
+├─ UI 线程（Win32 消息循环）
+│   ├─ 窗口/托盘/热键/定时器（IDT_JS_TIMER = 0x7101，驱动 JS 微任务泵）
+│   ├─ WebView2 控件与 WebMessage 通道
+│   ├─ ScriptRuntime（QuickJS context，仅本线程访问）
+│   └─ 所有宿主对象（WindowManager / TrayManager / SystemManager / MediaManager / NativeHelper / WebViewHost）
+├─ NativeHelper reader 线程（读 helper stdout，解析 JSON lines）
+├─ NativeHelper watchdog 线程（100ms tick，负责重启与超时）
+└─ SystemManager http 工作线程（每次请求一条，登记在册，完成即回收）
+
+matetv-helper.exe（子进程，1 个）
+├─ SMTC 会话监听（Windows.Media.Control，C++/WinRT）
+└─ 系统信息采集（音量/亮度/WiFi/蓝牙）
+
+msedgewebview2.exe（系统 WebView2 运行时，7 个进程：browser/gpu/utility/renderer×N）
+```
+
+关键设计：**非 UI 线程永不直接触碰 QuickJS**。任何来自 reader/watchdog/http 线程的结果，都经 `ScriptRuntime::postTask()` 投递到任务队列，由 UI 线程的定时器泵出。
+
+---
+
+## 5. 目录结构与模块职责
+
+| 路径 | 行数 | 职责 |
+|---|---|---|
+| `src/main.cpp` | 123 | 组装各管理者、启动时序、退出顺序 |
+| `src/host/host_app.cpp/.h` | 241 / 110 | 实现 `HostServices` 接口，把 JS 请求分派给具体管理器 |
+| `src/host/host_services.h` | 106 | 纯虚接口：窗口/托盘/文件/注册表/图像/网络/媒体/助手（42 个纯虚方法） |
+| `src/host/window_manager.cpp` | 182 | 无边框窗口、全屏填充、置底、显示/隐藏、热键注册、显示器信息 |
+| `src/host/tray_manager.cpp` | 102 | 托盘图标、右键菜单（`TrackPopupMenu`）、Explorer 重启后重新注册 |
+| `src/host/system_manager.cpp` | 501 | 文件系统、注册表、Shell（图标提取/PNG 编码）、AppBar 任务栏、WinHTTP |
+| `src/host/media_manager.cpp` | 32 | 媒体命令编排（start/stop/command）与处理函数生命周期 |
+| `src/host/native_helper.cpp` | 265 | helper 子进程：spawn、reader、watchdog、失败退避与放弃重启 |
+| `src/host/webview_host.cpp` | 496 | WebView2 环境创建、`matetv.local` 虚拟主机映射、自定义协议分发 |
+| `src/bridge/js_native_bridge.cpp` | 550 | 把 54 个宿主能力注册成全局 `__native.*`，参数解析与返回值封装 |
+| `src/bridge/webview_bridge.cpp` | 302 | WebMessage 双向通道、导航生命周期、资源请求拦截（壁纸/图标） |
+| `src/bridge/file_range_stream.h` | 122 | 大文件（壁纸视频）分块流式读取，供自定义协议用 |
+| `src/script_runtime/js_engine.cpp/.h` | 266 / 66 | ScriptRuntime：context 生命周期、`postTask` 队列、异常上报、`readBytes` 等工具 |
+| `src/script_runtime/module_loader.cpp` | 205 | CommonJS 风格 `require`（内置模块 + 文件模块 + 缓存） |
+| `src/script_runtime/node_compat/*` | 8–234 | `prelude.js`(Buffer/process/console/timers) + `fs/path/https/os/crypto/electron` |
+| `src/script_runtime/host_app/main_host.js` | 400 | 宿主侧业务入口：窗口事件、托盘、热键、剪贴板、设置落盘 |
+| `src/common/*` | 17–84 | COM 智能指针、PNG 编码器、文件工具、协议常量 |
+| `native/helper/*` | 157–430 | helper：SMTC 实现（430 行）、系统信息（255 行）、ABI 头（273 行） |
+| `renderer/js/app.js` | 2433 | 渲染层主逻辑（UI、卡片、设置、控制中心、搜索、拖拽组织） |
+| `renderer/js/data.js` | 274 | 数据拉取与壁纸加载（`matetv-wallpaper://`） |
+| `renderer/js/focus.js` | 176 | 电视式方向键焦点管理 |
+| `renderer/css/style.css` | 1340 | 全部样式（设计变量集中在顶部） |
+| `bin/js/modules/*` | 27–470 | 业务模块：apps(470)/lyrics(252)/config(149)/media(124)/system(102)/update(78)/helper(42)/win32(37) |
+
+C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼容层）966 行；渲染层 2,981 行 JS + 1,340 行 CSS；业务模块（`bin/js/modules`）1,281 行。
+
+---
+
+## 6. 关键机制
+
+### 6.1 启动时序
+1. 创建无边框窗口（`WS_POPUP` + `WS_EX_TOOLWINDOW`，不占任务栏按钮），先放到 `HWND_BOTTOM`，**不显示**。
+2. 初始化 ScriptRuntime（QuickJS），装入 `prelude.js` → `node_compat` → `host_app/main_host.js`。
+3. 创建 WebView2 环境（用户数据目录 `%LOCALAPPDATA%\MateTVDesktop\webview2`），注册 `matetv.local` 虚拟主机与两个自定义协议。
+4. 导航到 `https://matetv.local/index.html`（本地映射，非 file://，避免 CORS/权限差异）。
+5. 首次导航完成后才 `ShowWindow`，避免"深色空窗闪一下"。
+6. 启动 helper 子进程，开始 SMTC 轮询。
+
+### 6.2 脚本运行时与消息泵
+- 单 context、单线程。宿主事件 → `postTask(lambda)` → UI 线程定时器（`WM_TIMER` id `0x7101`）每 tick 泵出队列 → 调 `JS_Call`。
+- 支持 `Promise` 微任务（`JS_ExecutePendingJob`），异步 API（如 `httpGet`）返回 Promise。
+- 异常处理：C 函数返回异常值时立即 `reportException`（`JS_GetException` + stack），避免异常滞留导致后续调用异常（本轮修过一个真实案例，见 §10）。
+- `ScriptRuntime` 继承 `enable_shared_from_this`，异步回调持 `weak_ptr`：宿主已析构则直接放弃回调，不解引用已销毁对象。
+
+### 6.3 宿主能力面（`window.__native.*`，54 个方法）
+按域分：
+- 文件（11）：`fsRead/fsWrite/fsExists/fsStat/fsReaddir/fsMkdirp/fsRename/fsRm/fsRealpath/fsReadlink/fsCopy`
+- 环境/注册表（6）：`getEnv/hostname/username/regGetValue/regEnumSubKeys/expandEnv`
+- Shell 与图像（8）：`folderPath/pidlToPath/iconPngFor/shellIconLocation/shellIconPng/pngEncode/shellOpen/openMusicFolder`
+- 窗口（12）：`sendToBottom/fillScreen/minimizeWindow/restoreWindow/restoreWindowNoFocus/showWindow/focusWindow/isMinimized/isVisible/isFocused/isLoading/displayInfo`
+- 任务栏（3）：`appBarGetState/appBarSetState/ensureTaskbarVisible`
+- 系统（6）：`activateRunningWindow/getAutostart/setAutostart/pickWallpaperDialog/trayPopup/quitNow`
+- 媒体（4）：`mediaAvailable/mediaStart/mediaStop/mediaCommand`
+- 助手（1）：`helperRequest`（一次请求/响应，请求 id 配对）
+- 网络（1）：`httpGet(url, headers, timeoutMs, maxBytes) → Promise<{status, retryAfter, body}>`
+- 通道（2）：`postToWeb/log`
+
+渲染层不直接调 `__native`：宿主 JS 与渲染层通过 WebMessage（JSON 字符串）通信，宿主侧统一做权限与路径校验。
+
+### 6.4 Node 兼容层（自研，刻意窄）
+只覆盖项目实际用到的面：
+- `prelude.js`：`Buffer`（含 `subarray`/`slice`/`readUInt32LE` 等常用面）、`process.env/argv/platform`、`console`、`setTimeout/setInterval/setImmediate`、`queueMicrotask`。
+- `fs`：同步读写（`readFileSync/writeFileSync/existsSync/statSync/readdirSync/mkdirSync/renameSync/unlinkSync/copyFileSync`）。
+- `path`：`join/resolve/basename/extname/dirname/sep`。
+- `https`：`get` 返回最小 EventEmitter 风格响应（`on('data'/'end')`），底层是 `httpGet`。
+- `os`：`homedir/hostname/platform`。
+- `crypto`：`createHash('md5')`。
+- `electron`：`app.getPath/setPath`、`app.on('ready'/'before-quit')` 等最小面。
+
+**刻意不支持**：流（Stream）、`net`、`child_process`、`EventEmitter` 完整实现、`worker_threads`、原生模块。理由：这些一旦支持就要背 Node 语义包袱，而项目只需要"业务脚本能跑"。
+
+### 6.5 WebView2 集成与自定义协议
+- `matetv.local`：`AddWebResourceRequestedFilter` + 本地文件映射，页面以 `https://` 源加载（便于 CSP、`crossOrigin`、媒体自动播放策略）。
+- `matetv-wallpaper://`：把用户选的壁纸（图片或大视频）流式喂给 `<img>/<video>`，不经 base64 IPC；响应带 `Access-Control-Allow-Origin: *`，让渲染层能做亮度采样画布（`sampleLuma`）而不被污染。
+- `matetv-icon://`：把 Shell 提取的应用图标 PNG 按需喂给页面，避免一次性推送几千张图标。
+- 出站/入站消息：`PostWebMessageAsString` / `WebMessageReceived`；导航期间消息入队，`NavigationCompleted` 后批量 flush（避免丢消息）。
+
+### 6.6 媒体助手进程通道
+- 协议：一行一个 JSON。请求带 `id`，响应按 `id` 配对；进度/状态走无 id 通道。
+- reader 线程解析行 → `postTask` 回 JS；watchdog 线程 100ms tick 检查存活与超时。
+- 崩溃重启策略：异常退出后 4s 退避重启；**连续 3 次"没有输出任何有效行"就放弃重启**并记日志（本轮修的缺陷，见 §10）；健康实例输出首行即清零失败计数。
+- `stop()` 保证有界返回（等待 reader/watchdog join，超时则放弃）。
+
+### 6.7 网络层
+- `httpGet` 每次请求起一条工作线程，登记在 `std::vector<pair<thread, done_flag>>`；新请求到达时先回收已完成线程，不裸 detach。
+- `shutdownHttp()`：最多等 2s，未完成的 detach（进程即将退出）。
+- 超时用 `WinHttpSetTimeouts` 四段统一设置；实测**不是硬上限**（配置 1500ms，实际 3.8–5.0s 才回调，因为 WinHTTP 内部会重试连接）。
+- 重定向显式跟随（`WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`，最多 10 跳）：更新检查依赖 `releases/latest` 的 302。
+- 项目实际使用的端点：`lrclib.net`（歌词）、`music.163.com`（搜索/歌词兜底）、`api.github.com`（版本检查）、`github.com`（下载页）。
+
+### 6.8 退出流程
+`WM_MT_QUIT (0x8003)` → JS `__onShutdown`（落盘 config、关闭窗口）→ 拆 WebView2 → `scriptRuntime.shutdown()`（释放 context）→ `SystemManager::shutdownHttp()`（≤2s）→ helper `stop()` → 退出。实测从发消息到进程结束 0.10–0.75s。
+
+---
+
+## 7. 功能清单（重写版已实现）
+
+- 壁纸层：默认渐变 / 自定义图片 / 视频壁纸；亮度采样自动调节前景明暗；玻璃与光晕开关。
+- 音乐卡片：SMTC 读取任意播放器；封面、歌名、歌手、进度、上一首/播放/下一首；歌词（LRCLIB 优先，网易云兜底，逐行高亮）。
+- 时间天气胶囊：时钟、日期、农历、天气（open-meteo 等，可关）。
+- 应用 Dock：从开始菜单扫描应用（含快捷方式解析、图标提取缓存），文件夹/壁纸/视频分类，最近使用与常用频次。
+- 桌面组件页：多页横滑、`organize` 组织模式（拖拽增删卡片、恢复全部）。
+- 控制中心：WiFi、蓝牙、护眼、深色模式、亮度、音量（走 helper 的系统能力）。
+- 设置：玻璃/光晕/开机自启/全屏/歌词/时间天气/壁纸选择与预设/组织/恢复卡片/检查更新/退出。
+- 搜索：文件名/应用名即时检索。
+- 托盘菜单 + 全局热键：`Ctrl+Alt+M`（显示并置底）、`Ctrl+Alt+H`（最小化/还原）。
+- 任务栏自动隐藏（AppBar），鼠标触底唤出。
+- 开机自启（注册表 Run 项）、检查更新（GitHub Release）。
+- 单实例与已有窗口激活。
+
+---
+
+## 8. 性能实测（可复现）
+
+环境：同一台 Windows 机器，`bin/` 直接运行，测量脚本见 §9。
+
+| 指标 | 数值 | 口径 |
+|---|---|---|
+| 冷启动到窗口可交互 | 3.3–4.0s | 从 `CreateProcess` 到主窗口可见且可交互 |
+| MateTV.exe 自身工作集 | 29.5MB（180s 恒定） | `WorkingSet64`，仅主进程 |
+| **整棵进程树工作集** | **482–502MB** | MateTV + helper + 全部 7 个 msedgewebview2 求和 |
+| └ msedgewebview2 合计 | 423–444MB | 浏览器/GPU/utility/renderer |
+| └ matetv-helper | 21.4–21.8MB | |
+| 线程数 | 启动 16 → 稳态 12–13 | 主进程 |
+| 120s 常驻 CPU | 1.4s | 主进程累计 CPU 时间 |
+| 退出耗时 | 0.10–0.75s，rc=0 | 发 `WM_MT_QUIT` 到进程结束，5 次取样 |
+| 产物体积 | `bin/` 41.75MB；exe 4.51MB | |
+| └ 字体 | 24.35MB（3 个 TTF，各约 8MB） | HarmonyOS Sans SC Regular/Medium/Semibold 全字重 |
+| └ WebView2Loader.dll | 195KB | |
+| └ 脚本与页面 | 336KB（js 155KB + renderer js/css/html 181KB） | |
+
+对照原版 Electron 0.2.5：安装包 141MB、解包主程序 250MB。
+
+### 8.5 三场景对照实测（评审后补测，脚本 `scripts/mem_profile.ps1` / `startup_exit.py` / `activity_profile.ps1`）
+
+口径修正：此前只报"工作集（WS）"，工作集含共享代码页与映射文件，直接相加会高估独占内存。补充私有工作集（Private Working Set）与私有字节（Private Bytes）。GPU 利用率按实例名中的 pid 归属到本进程树；静态桌面下两版 GPU 引擎利用率均为 0%。
+
+| 场景 | 进程数 | Σ 工作集 | Σ 私有工作集 | Σ 私有字节 | 静态 CPU（30s 均值，树内） |
+|---|---|---|---|---|---|
+| 重写版 完整 UI | 9 | 497.7MB | **173.5MB** | 316.1MB | **1.19%** |
+| 重写版 空白页 | 9 | 383.7MB | 85.7MB | 149.0MB | — |
+| 原版 Electron | 6 | 467.2MB（峰值 483.5） | **172.2MB**（峰值 190.4） | 310.3MB | **5.18%** |
+
+- **私有工作集几乎相同（173.5 vs 172.2MB），工作集重写版反而高约 30MB → 内存没有收益**，此前"内存收益待验证"应改为"无内存收益"。
+- 空白页 vs 完整 UI 的差值（85.7 → 173.5MB，约 88MB）即页面内容成本（壁纸、182 个图标、字体、卡片），与 Electron 的页面成本同量级。
+- 静态 CPU 重写版低约 4 个百分点（1.19% vs 5.18%），这是目前唯一被证实的运行时收益。
+- 冷启动到窗口可见：**重写版 2.85–2.95s，原版 Electron 1.88–1.94s → 重写版慢约 1s，属性能回退**。日志时序显示其中导航阶段占 2.1s（`SetVirtualHostNameToFolderMapping` → `navigation completed`），页面要在首屏完成导航后才 `ShowWindow`，且 24MB 字体与 182 个图标全部经自定义协议逐条应答。
+- 退出（显式退出消息）：重写版 0.07–0.16s，rc=0；原版关窗为"隐藏不退出"（常驻设计），退出路径不可直接对照，未据此下结论。
+
+---
+
+## 9. 测试体系与当前结果
+
+全部脚本在 `scripts/`，用真实 QuickJS、真实兼容层、真实 WinHTTP；只有必须隔离的宿主能力打桩。
+
+| 脚本 | 覆盖 | 当前结果 |
+|---|---|---|
+| `nc_test.py` | 真实 QuickJS + 真实 `node_compat` + 真实 SystemManager（窗口/网络打桩），48 条断言：Buffer/fs/path/https/URL/图标/快捷方式解析/异常残留 | failures=0 |
+| `host_test.py` → `helper_restart_test` | 真实 NativeHelper + 桩助手：崩溃重启、连续失败放弃、`stop()` 有界 | 重启 1 次 OK；放弃重启 attempts=3 after6s=3 OK |
+| `host_test.py` → `http_test` | 真实 WinHTTP：200 / 重定向跟随 / 404 / 超时 / shutdown 有界 / shutdown 后再请求 | 6/6 通过（shutdown 2047ms） |
+| `gui_interaction_test.ps1` | 真实交互：窗口、热键（真实按键事件）、置底 Z 序、托盘菜单弹出与取消、图标、渲染进程强杀恢复、优雅退出 | 8 项全通过 |
+| `wallpaper_test.py` | 隔离 userData 下壁纸开/关像素对照 | DOM 一致，像素差 97.07%（壁纸层真实生效） |
+| `smoke_test.ps1` | 冒烟：窗口就绪、内存、线程、截图、优雅退出 | 通过 |
+| `stability_run.ps1` | N 秒常驻采样（进程树内存口径）+ 日志异常扫描 | 120s：0 异常、内存无增长 |
+| `crash_restart_test.ps1` | 端到端杀 helper，观察自动重启与退出 | 通过 |
+| `png_diff.py` | 像素级 PNG 对比（支持 RGB8/RGBA8、filter 0–4） | 工具 |
+| `build/ab_test.py` | 视觉对照：A/B 像素差 + 同版本自噪声基线 | A/B 差 54px(0.0026%)，自噪声 843px(0.0407%) → 无视觉回归 |
+| `mem_profile.ps1` | 三场景内存（完整 UI / 空白页 / 原版 Electron）：逐进程角色、WS、私有 WS、私有字节 | 见 §8.5 |
+| `startup_exit.py` | 冷启动到窗口可见、退出耗时，两版对照 | 重写版 2.9s vs 原版 1.9s（回退 1s） |
+| `activity_profile.ps1` | 静态常驻 CPU/GPU 引擎利用率（按 pid 归属） | 1.19% vs 5.18%；GPU 均 0% |
+
+方法论原则（希望评审时按同一标准检验）：不为通过而放宽断言；测试失败先定位根因；未实际执行的验证不得声称通过。
+
+---
+
+## 10. 已修复缺陷（工程记录，说明当前代码为什么长这样）
+
+1. **NativeHelper watchdog 重启死锁**：watchdog 线程持锁时调用 `start()`，而 `start()` 内部又加同一把非递归 `std::mutex`（MinGW posix 线程模型下非递归）→ 助手再也拉不起来，`stop()` 永久阻塞。修法：拆出 `startLocked()`，调用方决定是否加锁。
+2. **`Buffer.subarray` 破坏 species 语义**：prelude 里的 `Buffer` 子类构造器只接受 1 参，导致 `subarray` 走 `TypedArraySpeciesCreate` 时抛错。修法：补三参构造器 `constructor(x, offset, length){ super(x, offset, length); }`。
+3. **MediaManager handler 竞争**：`stop()` 先清 handler 再停 helper，导致退出期间已投递的回调落到空 handler 或已释放对象。修法：调整顺序 + 回调持 `weak_ptr`。
+4. **网络回调访问已析构 ScriptRuntime**：http 工作线程回调捕获裸指针，`shutdownHttp()` 超时 detach 后会解引用已销毁对象。修法：`ScriptRuntime` 改 `enable_shared_from_this`，回调持 `weak_ptr`，`lock()` 失败即放弃。
+5. **`readBytes` 残留 QuickJS 异常**：入参不是 ArrayBuffer/TypedArray 时返回 false 但没消费异常，异常滞留 context，污染后续所有调用（表现为"某个文件操作失败后，后面 unrelated 的调用莫名报 TypeError"）。修法：失败分支就地 `JS_FreeValue(ctx, JS_GetException(ctx))`，并加 7 条针对性断言。
+6. **助手"启动即崩"无限重启**：`startLocked()` 每次 spawn 成功都清 `failStreak_`，所以"能启动但立即无输出退出"永远累积不到 3 次，形成每 4s 一次无限重启（进程 churn + 日志刷屏 + 每轮向 JS 推一次状态）。修法：不在 spawn 成功时清零，健康性由"输出首行"复位。实测修前 `attempts=3 after6s=4`，修后 `attempts=3 after6s=3`。
+7. **重定向常量误用**：`WINHTTP_OPTION_REDIRECT_POLICY` 传了 `WINHTTP_DISABLE_REDIRECTS`（值为 1，在该选项下等价于 ALWAYS），代码在"看起来禁止重定向"的地方实际一直在跟随。修法：显式写成 `WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`，行为不变，消除误读。
+
+---
+
+## 11. 已知缺陷、风险与未覆盖
+
+**第一优先（希望获得外部判断）**
+1. **内存与启动两版对照（已实测，结论已修正）**：私有工作集 173.5MB vs 原版 172.2MB（无内存收益，工作集还高 30MB）；冷启动 2.9s vs 1.9s（**回退约 1s**）；静态 CPU 1.19% vs 5.18%（此消彼长）。也就是说重写的确定收益只有体积与常驻 CPU，内存持平、启动更慢。启动回退已定位到导航阶段 2.1s（24MB 字体 + 182 个图标经自定义协议逐条应答、且首屏导航完成后才显示窗口）。
+2. **字体 24.3MB**：三个全字重 TTF 未做子集化。理论上只保留实际用到的字符可降到 1–2MB，但项目支持用户自定义壁纸/歌名，字符集不可完全预知，需要评估"子集 + 动态兜底"方案。
+3. **产物卫生**：`bin/scripts/` 里残留一个 12 字节的 `net_input.txt`（调试遗留），发布前应清理。没有安装包/签名/自动更新安装链路（当前只有"检查更新"提示）。
+
+**中优先（已知，暂缓）**
+4. 快捷方式 `EnvironmentVariableDataBlock`（ExpString）未解析：实测 250 个开始菜单 .lnk 中 38 个拿不到目标路径；`launchTargetOf` 不走 pidl 兜底（pidl 兜底只存在于图标与启动路径）。已作为已知限制记录。
+5. 窗口未调用 `WM_SETICON`：`WM_GETICON` 返回 0，任务栏/Alt+Tab 由 Shell 回退到 exe 内嵌图标（可提取到 40×40）。若要多尺寸清晰度需嵌入 .ico 资源。
+6. 无 `ICoreWebView2::add_ProcessFailed` 钩子：实测渲染进程被强杀后画面自动恢复（像素差 0.07%），但"崩溃后永久白屏"这条分支无法自愈，只能重启应用；崩溃后渲染层 JS 双向消息是否仍存活未验证。
+7. WinHTTP 超时不是硬上限（配置 1500ms → 实测 3.8–5.0s）：只影响歌词/更新检查的等待感，不影响退出。
+8. helper 放弃重启后不会自动"再武装"，要等用户下一次点播触发新 `start()`。
+
+**低优先（明确不做）**
+9. 日志与代码风格类问题；P3 级细节。
+
+---
+
+## 12. 待决策事项
+
+1. 整树 490MB 是否可以按"WebView2 基线成本"接受并写进发布说明？
+2. 字体是否做子集化（涉及自定义壁纸/歌名的字符兜底策略）？
+3. 是否补 `ProcessFailed` 钩子做白屏兜底（成本低，但要设计重载时机与状态保持）？
+4. 快捷方式 38/250 缺口：修 ExpString 解析，还是维持"已知限制"？
+5. 是否补安装包（NSIS/MSIX）+ 代码签名 + 静默更新，还是继续"解压即用 + 检查更新提示"？
+
+---
+
+## 13. 我认为最需要外部视角的地方（请重点回答）
+
+1. **内存结构**：面对"桌面常驻 + 需要 Web 渲染"的场景，490MB 整树占用是否属于合理区间？有没有在保持 WebView2 的前提下能显著降低占用的做法（生命周期、进程数、GPU 进程、`--disable-features` 类开关、按需创建/销毁）？
+2. **渲染方案权衡**：把"静态且长期不动"的部分（壁纸层、Dock 图标网格）改为原生绘制、只把"交互密集"的部分留给 WebView2，这个拆分是否值得？边界应该画在哪里？
+3. **脚本运行时边界**：自研 Node 兼容层目前只覆盖 `fs/path/https/os/crypto/electron` 最小面。这个"窄兼容"策略在长期维护上是更优，还是会在业务增长时变成隐性债？有没有第三条路（例如把宿主 JS 逐步下沉为 C++，只留业务胶水在 JS）？
+4. **崩溃韧性**：对"桌面常驻组件"这类产品，WebView2 崩溃、helper 崩溃、GPU 进程崩溃分别应该有怎样的恢复策略与用户可见反馈？当前的"静默自动恢复 + 放弃重启只记日志"是否太沉默？
+5. **体积与分发**：41.75MB（24.3MB 字体）在桌面美化类产品里算什么水平？应该优先压体积还是优先保证字形完整？
+6. **架构红线**：在"不引入 Rust、不新增抽象层、保持现有 UI"的约束下，你认为当前 C++ 宿主 + QuickJS + WebView2 的分层有没有明显的结构性隐患（例如 UI 线程承载过多职责、宿主能力面过宽、跨层消息缺少背压/顺序保证）？
+7. **测试策略**：当前测试是"真实运行时 + 最小打桩"的风格。要覆盖"崩溃恢复、长稳、渲染一致性"，还缺哪一类测试（例如 fuzz、注入、录制回放）才不至于过度投入？
+
+---
+
+## 附录 A：关键常量
+
+| 项 | 值 |
+|---|---|
+| 窗口类名 | `MateTVDesktopWnd` |
+| 宿主消息 | `WM_MT_TRAY=WM_APP+1`、`WM_MT_ACTIVATE=WM_APP+2`、`WM_MT_QUIT=WM_APP+3`、`WM_MT_JS_PUMP=WM_APP+0x20` |
+| JS 泵定时器 | `IDT_JS_TIMER=0x7101` |
+| 热键 | `Ctrl+Alt+M`(id 1, 显示+置底)、`Ctrl+Alt+H`(id 2, 最小化/还原)，均 `MOD_NOREPEAT` |
+| 虚拟主机 | `matetv.local` |
+| 自定义协议 | `matetv-wallpaper://`、`matetv-icon://` |
+| 配置 | `%APPDATA%\mate-tv-desktop\config.json`（可被 `SMOKE_USERDATA` 重定向做隔离测试） |
+| 日志 | `%LOCALAPPDATA%\MateTVDesktop\native-host.log`、`helper-crash.log` |
+| WebView2 用户数据 | `%LOCALAPPDATA%\MateTVDesktop\webview2` |
+| helper 重启退避 | 4000ms；放弃阈值 3 次连续无输出失败；watchdog tick 100ms |
+| HTTP shutdown 上限 | 2000ms |
+
+## 附录 B：常用命令
+
+```
+python scripts/build.py                  # 构建 bin\MateTV.exe（[build] SUCCESS）
+python scripts/nc_test.py [--rebuild]    # QuickJS + 兼容层 48 条断言
+python scripts/host_test.py              # helper 崩溃/放弃重启 + 网络契约
+pwsh -File scripts/gui_interaction_test.ps1   # 热键/托盘/置底/图标/渲染进程崩溃/退出
+python scripts/wallpaper_test.py         # 壁纸链路像素对照
+pwsh -File scripts/smoke_test.ps1        # 冒烟
+pwsh -File scripts/stability_run.ps1 -Seconds 120   # 常驻 + 进程树内存
+pwsh -File scripts/crash_restart_test.ps1           # 端到端杀 helper
+python scripts/png_diff.py a.png b.png [容差]       # 像素差异
+python build/ab_test.py                  # 视觉 A/B（含自噪声基线）
+```
+
+## 附录 C：与原版 Electron 的关系
+
+`D:\mate-tv-desktop\mate-tv-desktop` 是原版（Electron 45，v0.2.5，有 git，HEAD `c2551bf`），**它不是质量基准**：重写正是因为它不够好。原版只在三种场合被使用：
+1. 功能拓扑参照（`main/*.js` 是能力清单，重写版必须"保留 / 改进 / 明确移除并说明理由"）；
+2. 缺陷反查（原版已有的毛病作为反例，防止在重写版复现）；
+3. 收益量化（体积、启动、常驻内存的三项硬指标对照）。
+
+因此"重写版与原版像素一致"不是验收标准，甚至像素级一致反而是可疑信号。

@@ -1,0 +1,18 @@
+# ---- 构建与运行产物（可由 scripts/build.py 重建）----
+/build/
+/bin/
+*.o
+*.obj
+*.exe.bak
+
+# ---- 重写过程中的内部中间快照（历史对照物，不是构建输入）----
+/.baseline/
+
+# ---- 第三方下载缓存（scripts/build.py 需要时可重新获取）----
+/third_party/dl/
+
+# ---- 运行时与测试产物 ----
+*.log
+*.tmp
+native-host.log
+helper-crash.log
