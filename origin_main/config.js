@@ -140,8 +140,43 @@ function createConfig(app, env = process.env) {
   else app.setPath('userData', path.join(app.getPath('appData'), 'mate-tv-desktop'));
   const configPath = path.join(app.getPath('userData'), 'config.json');
 
+  // 读取现有配置。三种失败要区别对待：
+// ① 文件不存在 —— 首次启动，正常回落默认值，不报错；
+// ② 读取失败（权限/占用）—— 记日志后回落默认值，但**不隔离文件**（文件本身可能是好的）；
+// ③ 内容不可解析或不是对象 —— 先把原文件隔离到 config.json.broken-<时间戳>，再回落默认值。
+//    不能像以前那样直接 catch 成 {}：下一次任意写入就会用默认值盖掉原始内容，用户配置永久丢失且无痕迹。
   function loadConfig() {
-    try { return JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch { return {}; }
+    let raw;
+    try { raw = fs.readFileSync(configPath, 'utf8'); }
+    catch (e) {
+      if (!(e && e.code === 'ENOENT')) {
+        console.error('[config] load read failed path=' + configPath + ' err=' + ((e && (e.message || e)) || 'unknown'));
+      }
+      return {};
+    }
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch (e) {
+      quarantineBroken('parse: ' + ((e && e.message) || 'invalid json'), raw);
+      return {};
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      quarantineBroken('not an object: ' + (parsed === null ? 'null' : (Array.isArray(parsed) ? 'array' : typeof parsed)), raw);
+      return {};
+    }
+    return parsed;
+  }
+  // 隔离不可解析的配置：原样保留内容（便于事后恢复），再让默认值走正常写入路径
+  function quarantineBroken(reason, raw) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const brokenPath = configPath + '.broken-' + stamp;
+    try {
+      fs.renameSync(configPath, brokenPath);
+      console.error('[config] load failed path=' + configPath + ' reason=' + reason + ' bytes=' + raw.length + ' quarantined=' + brokenPath);
+    } catch (e) {
+      // 隔离失败也必须留痕：此时不能装作正常，下一次写入会覆盖原始内容
+      console.error('[config] load failed path=' + configPath + ' reason=' + reason + ' bytes=' + raw.length + ' quarantine failed: ' + ((e && (e.message || e)) || 'unknown'));
+    }
   }
   const config = loadConfig();
   config.homeLayout = normalizeHomeLayout(config);

@@ -3,7 +3,7 @@
 # 时序判据来自宿主侧探针：MATE_VERIFY_SETTING_CMD 直写设置后立刻打一行 [probe] setting applied，
 # 脚本等到这一行就 Stop-Process -Force（不 flush、不走退出流程），等价于"用户改完设置，进程当场被杀"。
 param(
-    [ValidateSet("apply", "burst", "flip", "neg", "restart", "writefail", "pending", "illegal", "all")]
+    [ValidateSet("apply", "burst", "flip", "neg", "restart", "writefail", "pending", "illegal", "corrupt", "all")]
     [string]$Case = "all"
 )
 $ErrorActionPreference = "Stop"
@@ -140,7 +140,7 @@ function StartApp([string]$ud, [string]$cmd, [switch]$ForceDebounce) {
 # 基线配置：关键开关都为 true，被改成 false 时差异一眼可辨
 $BASE = '{"lyrics":true,"glow":true,"showTimeWeather":true,"fullscreen":false,"glass":false,"lastPage":0,"taskbarOriginalState":1}'
 $CASES = @()
-if ($Case -eq "all") { $CASES = @("apply", "burst", "flip", "neg", "restart", "writefail", "pending", "illegal") } else { $CASES = @($Case) }
+if ($Case -eq "all") { $CASES = @("apply", "burst", "flip", "neg", "restart", "writefail", "pending", "illegal", "corrupt") } else { $CASES = @($Case) }
 
 foreach ($c in $CASES) {
     Write-Host ("=== case " + $c + " ===")
@@ -393,6 +393,35 @@ foreach ($c in $CASES) {
         Check "illegal.lastpage.unchanged" ((CfgVal $cfg "lastPage") -eq 0) ("disk.lastPage=" + (CfgVal $cfg "lastPage"))
         Check "illegal.valid.write.still.works" ((CfgVal $cfg "glow") -eq $false) ("disk.glow=" + (CfgVal $cfg "glow") + " probe=" + $applied)
         foreach ($l in $rejLines) { Write-Host ("INFO illegal " + $l) }
+    }
+
+    if ($c -eq "corrupt") {
+        # 配置内容不可解析时不能静默回落默认值再被下一次写入覆盖（原实现 catch 成 {}，用户配置无痕丢失）。
+        # 必须先把原文件隔离成 config.json.broken-<时间戳>、记 [config] load failed，再走默认值。
+        # 两个形态：截断 JSON（磁盘/第三方写坏的典型），以及合法但非对象的 "null"（原实现会返回 null，在后续赋值处抛错）。
+        foreach ($variant in @(
+            @{ name = "truncated"; ud = "ud-corrupt"; body = '{"lyrics": tru' },
+            @{ name = "null"; ud = "ud-corrupt-null"; body = 'null' }
+        )) {
+            $ud = Join-Path $OUT $variant.ud
+            SeedCfg $ud $variant.body
+            $off = LogSize
+            $p = StartApp $ud ""
+            $h = WaitWindow 25000
+            $hit = WaitLogN $off "\[config\] load failed" 1 20000
+            Check ("corrupt." + $variant.name + ".logged") ($null -ne $hit) ("line=" + $hit)
+            $broken = @(Get-ChildItem -LiteralPath $ud -Filter "config.json.broken-*" -File -ErrorAction SilentlyContinue)
+            Check ("corrupt." + $variant.name + ".quarantined") ($broken.Count -ge 1) ("files=" + $broken.Count + " " + $(if ($broken.Count) { $broken[0].Name } else { "<none>" }))
+            # 原始内容必须原样保留在隔离文件里，不能被默认值覆盖
+            $kept = if ($broken.Count) { (Get-Content -LiteralPath $broken[0].FullName -Raw -Encoding UTF8) } else { "<none>" }
+            if ($null -ne $kept) { $kept = $kept.Trim() }
+            Check ("corrupt." + $variant.name + ".original.kept") ($kept -eq $variant.body) ("content=[" + $kept + "]")
+            $q = QuitProcess $p
+            Check ("corrupt." + $variant.name + ".exit") $q ("exitCode=" + $(if ($q) { $p.ExitCode } else { "alive" }) + " hwnd=" + $h)
+            # 退出时 flush 写回默认配置：文件必须重新变成可解析对象
+            $cfg = ReadCfg $ud
+            Check ("corrupt." + $variant.name + ".rebuilt") ($null -ne $cfg) ("parsed=" + ($null -ne $cfg) + " homeLayout=" + ($null -ne $cfg -and $null -ne $cfg.PSObject.Properties["homeLayout"]))
+        }
     }
 }
 
