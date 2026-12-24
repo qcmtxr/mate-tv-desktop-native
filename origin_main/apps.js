@@ -578,8 +578,21 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
       }
     }
     const missFile = path.join(outDir, 'missing.json');
+    // missing.json 是负缓存（"这些条目确实提不出图标"），避免每次启动重跑提取。
+    // 但不能永久有效：一次临时故障（目标暂不可用、权限、被占用）会被记成永久灰块。
+    // 超过 MISS_TTL_MS 未更新就整体作废、重试一次；仍失败会重新写入并重新计时。
+    const MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
     const readMissing = () => {
-      try { return new Set(JSON.parse(fs.readFileSync(missFile, 'utf8'))); } catch { return new Set(); }
+      try {
+        const st = fs.statSync(missFile);
+        if (Date.now() - st.mtimeMs > MISS_TTL_MS) {
+          const ageH = Math.round((Date.now() - st.mtimeMs) / 3600000);
+          try { fs.rmSync(missFile); } catch { /* 删除失败则按旧内容继续，下轮再判 */ }
+          console.log('[icons] missing cache expired age=' + ageH + 'h; retry once');
+          return new Set();
+        }
+        return new Set(JSON.parse(fs.readFileSync(missFile, 'utf8')));
+      } catch { return new Set(); }
     };
     // 已确认无法提取图标的快捷方式记入 missing.json，避免每次启动都重跑提取
     const readCachedIcons = async () => {
@@ -684,7 +697,11 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
       else missing.add(a.path);
       await new Promise((r) => setImmediate(r)); // 逐个让出事件循环，避免主进程长时间阻塞
     }
-    try { fs.writeFileSync(missFile, JSON.stringify([...missing])); } catch { /* 仅缓存用途 */ }
+    try {
+      const mtmp = missFile + '.tmp';
+      fs.writeFileSync(mtmp, JSON.stringify([...missing]));
+      fs.renameSync(mtmp, missFile); // 原子替换：半截 JSON 会让下次读到解析失败、负缓存整体失效
+    } catch { /* 仅缓存用途：写失败不影响本次结果 */ }
     finishIcons(icons, 'extracted');
   }
 
