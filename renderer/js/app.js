@@ -2698,4 +2698,19 @@ function wallpaperDecoded(timeoutMs = 600) {
     : Promise.resolve();
   Promise.all([fontsReady, iconsDone]).then(reportFull, reportFull);
   setTimeout(reportFull, 4000);
+
+  // 首帧的应用列表来自磁盘缓存（宿主不再在消息循环之前同步扫描），启动后后台重扫会校正它。
+  // 只有真的变了宿主才会推 apps-updated：换列表 + 增量补图标 + 重建抽屉，不动桌面主布局（避免无谓重排）。
+  if (window.desktop.onAppsUpdated) {
+    window.desktop.onAppsUpdated(async () => {
+      try {
+        appsData = await loadApps();
+        drawerDirty = true;
+        if ($('#drawer') && !$('#drawer').hidden) buildDrawer();
+        const map = await window.desktop.getIcons();
+        if (map && Object.keys(map).length) { icons = map; syncZoneIcons(); buildHome(); }
+        console.log('[apps] list refreshed after background rescan');
+      } catch (e) { console.error('[apps] refresh failed:', e && e.message); }
+    });
+  }
 })();

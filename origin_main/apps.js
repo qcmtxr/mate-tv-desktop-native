@@ -197,6 +197,35 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     .trim();
   // Windows 在中文系统上也会附带英文版系统工具快捷方式，与 systemApps() 的中文项重复
   const SYS_ALIASES = new Set(['fileexplorer', 'explorer', 'settings', 'calculator', 'notepad', 'paint', 'mspaint', 'terminal', 'commandprompt', 'taskmanager', 'controlpanel']);
+  // 应用列表磁盘缓存：冷启动时把 500–600ms 的同步全扫（247 个 .lnk + 3 个 Uninstall 根）
+  // 从"消息循环之前"挪到导航之后。首帧先用上次的列表，随即在 setImmediate 里重扫校正。
+  // 不做 TTL 失效：每次启动都会重扫，磁盘缓存只负责"第一帧不等扫描"。
+  const APPS_CACHE_NAME = 'apps-cache.json';
+  const appsCachePath = () => path.join(app.getPath('userData'), APPS_CACHE_NAME);
+  const listSig = (list) => list.map((a) => a.name + '\u0000' + a.path).join('\u0001');
+  function readAppsCache() {
+    try {
+      const st = fs.statSync(appsCachePath());
+      if (!st.isFile() || st.size < 16) return null;
+      const obj = JSON.parse(fs.readFileSync(appsCachePath(), 'utf8'));
+      if (!obj || typeof obj !== 'object' || !Array.isArray(obj.list)) return null;
+      // 只接受结构完整的条目：残缺缓存会让首屏出现空名/无路径项，宁可退回同步扫描
+      const list = obj.list.filter((a) => a && typeof a.name === 'string' && a.name && typeof a.path === 'string' && a.path);
+      if (!list.length) return null;
+      return { at: Number(obj.at) || 0, list };
+    } catch { return null; }
+  }
+  function writeAppsCache(list, sig) {
+    const p = appsCachePath();
+    const tmp = p + '.tmp';
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ v: 1, at: Date.now(), sig, list }));
+      fs.renameSync(tmp, p); // 原子替换：半截 JSON 会让下次读到解析失败、缓存整体失效
+    } catch (e) {
+      try { fs.rmSync(tmp); } catch { /* 残留 tmp 下次覆盖 */ }
+      console.error('[apps] cache write failed: ' + (e && e.message));
+    }
+  }
   function scanApps() {
     if (appScan.list && Date.now() - appScan.at < 5 * 60 * 1000) return appScan.list;
     // TTL 过期后返回常驻旧列表并后台刷新：避免点图标时同步扫描 247 个 .lnk + 287 个注册表项阻塞主进程
@@ -204,14 +233,27 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
       if (!appScan.refreshing) {
         appScan.refreshing = true;
         setImmediate(() => {
-          try { doScanApps(); } finally { appScan.refreshing = false; }
+          try { doScanApps({ fromCache: true }); } finally { appScan.refreshing = false; }
+        });
+      }
+      return appScan.list;
+    }
+    // 进程刚启动、内存里没有列表：先用磁盘缓存顶上（读一个 JSON，毫秒级），后台立即重扫校正
+    const cached = readAppsCache();
+    if (cached) {
+      appScan = { at: cached.at, list: cached.list };
+      if (!appScan.refreshing) {
+        appScan.refreshing = true;
+        setImmediate(() => {
+          try { doScanApps({ fromCache: true }); } finally { appScan.refreshing = false; }
         });
       }
       return appScan.list;
     }
     return doScanApps();
   }
-  function doScanApps() {
+  function doScanApps(opts) {
+    const prevList = (opts && opts.fromCache) ? appScan.list : null;
     const roots = [
       path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
       path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
@@ -268,6 +310,17 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     }
     const merged = [...sysList, ...list];
     appScan = { at: Date.now(), list: merged };
+    const nextSig = listSig(merged);
+    writeAppsCache(merged, nextSig);
+    // 用磁盘缓存出首帧后，重扫结果可能不同（装了/卸载了应用）：补图标后通知渲染层换列表，
+    // 否则新装的应用要等到下次重启才出现。未命中缓存（首次全扫）时不发，渲染层本来就是这份数据。
+    if (prevList && listSig(prevList) !== nextSig) {
+      console.log('[apps] rescan changed: ' + prevList.length + ' → ' + merged.length);
+      extractIcons(merged).then(() => {
+        const w = getWindow();
+        if (w && !w.isDestroyed()) w.webContents.send('apps-updated');
+      }).catch((e) => console.error('[apps] rescan icon refresh failed: ' + (e && e.message)));
+    }
     return merged;
   }
   safeHandle('get-apps', () => scanApps());

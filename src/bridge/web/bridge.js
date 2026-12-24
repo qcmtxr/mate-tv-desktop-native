@@ -112,6 +112,8 @@
     getWallpaperData: () => invoke('get-wallpaper-data'),
     onWallpaperChanged: (cb) => subscribe('wallpaper-changed', cb),
     onIconsReady: (cb) => subscribe('icons-ready', cb),
+    // 后台重扫发现应用列表变化（首帧用的是磁盘缓存里的上一次结果）
+    onAppsUpdated: (cb) => subscribe('apps-updated', cb),
     getMediaState: () => invoke('get-media-state'),
     onMediaState: (cb) => subscribe('media-state', cb),
     onMediaProgress: (cb) => subscribe('media-progress', cb),
