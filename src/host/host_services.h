@@ -80,6 +80,10 @@ class HostServices {
   // 返回被选中项的索引；无选择返回 -1。
   virtual int showTrayPopup(const std::vector<TrayMenuItem>& items) = 0;
 
+  // ================= 界面恢复 =================
+  // 托盘菜单"重新启动界面"：清除放弃状态并重建 WebView 控件（恢复进行中会拒绝）。
+  virtual void retryWebView() = 0;
+
   // ================= 系统（SystemManager） =================
   virtual std::string getEnvVar(const std::string& name) const = 0;
   virtual std::string hostname() const = 0;

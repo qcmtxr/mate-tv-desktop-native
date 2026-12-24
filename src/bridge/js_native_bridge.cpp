@@ -499,6 +499,13 @@ JSValue jsTrayPopup(JSContext* c, JSValueConst, int argc, JSValueConst* argv, in
   return JS_NewInt32(c, self->host().showTrayPopup(items));
 }
 
+// 界面恢复：托盘菜单"重新启动界面"（宿主侧入口，不经过渲染层）
+JSValue jsRetryWebView(JSContext* c, JSValueConst, int, JSValueConst*, int, JSValue* fd) {
+  auto* self = bridgeFrom(c, fd);
+  self->host().retryWebView();
+  return JS_UNDEFINED;
+}
+
 // ---------- 应用 ----------
 JSValue jsPostToWeb(JSContext* c, JSValueConst, int argc, JSValueConst* argv, int, JSValue* fd) {
   auto* self = bridgeFrom(c, fd);
@@ -590,6 +597,7 @@ void JsNativeBridge::install() {
   def("mediaCommand", jsMediaCommand, 1);
   def("helperRequest", jsHelperRequest, 2);
   def("trayPopup", jsTrayPopup, 1);
+  def("retryWebView", jsRetryWebView, 0);
   def("postToWeb", jsPostToWeb, 1);
   def("quitNow", jsQuitNow, 0);
   def("log", jsLog, 2);

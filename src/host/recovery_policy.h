@@ -91,6 +91,22 @@ inline bool beginRebuild(State& s, uint64_t nowMs) {
   return true;
 }
 
+// 用户主动重试（托盘菜单"重新启动界面"）：唯一能清除 gaveUp 的入口。
+// 语义是"开启一轮新的自动恢复预算"：清空窗口内的重建时间戳，让后续故障重新按 30 分钟/2 次计。
+// 手动重试本身不占用自动预算——用户点一次就该恢复完整的两次自动机会，否则"新一轮预算"名不副实；
+// 防滥用的手段是 rebuildPending 去重（连点不会并发重建）与 generation 隔离，而不是扣额度。
+inline bool beginUserRetry(State& s, uint64_t /*nowMs*/) {
+  if (s.closing) return false;
+  if (s.rebuildPending) return false;
+  s.gaveUp = false;
+  s.rebuildStamps.clear();
+  // 用户主动重试等于承认当前控件不可用：置位后 beginRebuild 的一致性检查也成立
+  s.browserLost = true;
+  s.rebuildPending = true;
+  ++s.rebuilds;
+  return true;
+}
+
 // 重建完成：新实例从干净状态开始计（渲染重载配额恢复，浏览器故障标记清除）。
 inline void finishRebuild(State& s) {
   s.rebuildPending = false;

@@ -586,6 +586,9 @@ void WebViewHost::attachHandlersAndNavigate(uint64_t gen) {
     // 重建后允许再抓一轮取证帧（文件名带 _rN 后缀），用于对比故障前后首屏
     verifySlots_.clear();
     logRecovery("rebuild complete, navigating to reload page");
+    // 新控件接管窗口，宿主的原生失败提示必须让位
+    failUiPosted_ = false;
+    notifyRecoveryUi();
   } else {
     markBoot("navigate");
   }
@@ -621,6 +624,11 @@ void WebViewHost::scheduleRebuild(const char* reason) {
   if (!recovery::beginRebuild(policy_, nowMs())) {
     if (policy_.gaveUp) {
       logRecovery("rebuild refused: retry limit reached, manual restart required");
+      // 放弃后要让用户看见失败态：失效控件必须在消息循环里销毁（这里还在 COM 回调栈上），
+      // 销毁后窗口只剩宿主自己，由宿主绘制原生提示。
+      if (!failUiPosted_ && hwnd_ && PostMessageW(hwnd_, WM_MT_WEBVIEW_REBUILD, 0, 0)) {
+        failUiPosted_ = true;
+      }
       // 只在第一次判定放弃时提示一次，避免每次事件都打扰用户
       if (!gaveUpNotified_) {
         gaveUpNotified_ = true;
@@ -639,10 +647,49 @@ void WebViewHost::scheduleRebuild(const char* reason) {
   }
 }
 
+void WebViewHost::userRetry(const char* source) {
+  const std::string src = source ? source : "unknown";
+  if (closed_ || policy_.closing) {
+    logRecovery("user retry ignored from " + src + ": closing");
+    return;
+  }
+  if (policy_.rebuildPending) {
+    logRecovery("user retry ignored from " + src + ": rebuild already in progress");
+    return;
+  }
+  if (!policy_.gaveUp && webview_) {
+    // 界面正常时的"重新启动界面"按刷新处理：菜单项在任何状态都有确定行为，点了不会没反应
+    logRecovery("user retry from " + src + ": webview healthy, reload page");
+    webview_->Navigate(kWebIndexUrl);
+    return;
+  }
+  if (!recovery::beginUserRetry(policy_, nowMs())) {
+    logRecovery("user retry refused from " + src);
+    return;
+  }
+  gaveUpNotified_ = false;  // 新一轮预算用尽时仍要提示
+  failUiPosted_ = false;
+  logRecovery("user retry accepted from " + src + ", rebuild #" + std::to_string(policy_.rebuilds) +
+              " (budget reset)");
+  // 提示立即让位：重建开始后窗口内容由新 WebView 接管
+  notifyRecoveryUi();
+  if (!hwnd_ || !PostMessageW(hwnd_, WM_MT_WEBVIEW_REBUILD, 0, 0)) {
+    recovery::abortRebuild(policy_);
+    logRecovery("cannot post rebuild message for user retry");
+  }
+}
+
 void WebViewHost::performRebuild() {
   if (closed_) {
     logRecovery("rebuild skipped: closing");
     recovery::abortRebuild(policy_);
+    return;
+  }
+  if (policy_.gaveUp) {
+    // 已放弃自动恢复：只销毁失效控件，让窗口露出宿主绘制的原生提示（不重建环境）
+    logRecovery("retry limit reached: tearing down dead webview for native failure screen");
+    teardownWebView();
+    notifyRecoveryUi();
     return;
   }
   logRecovery("rebuild begin");
@@ -710,6 +757,10 @@ void WebViewHost::onNavCompletedEvent(bool ok, int status, uint64_t gen) {
 void WebViewHost::logRecovery(const std::string& line) {
   logLine("[recovery] " + line + " gen=" + std::to_string(generation_) +
           " t=+" + std::to_string(nowMs() - bootStartMs()) + "ms");
+}
+
+void WebViewHost::notifyRecoveryUi() {
+  if (recoveryUiHandler_) recoveryUiHandler_();
 }
 
 void WebViewHost::close() {

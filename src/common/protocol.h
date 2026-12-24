@@ -11,6 +11,7 @@ constexpr UINT WM_MT_TRAY      = WM_APP + 1;     // 托盘图标回调
 constexpr UINT WM_MT_ACTIVATE  = WM_APP + 2;     // 第二实例激活信号
 constexpr UINT WM_MT_QUIT      = WM_APP + 3;     // 退出请求（统一在消息循环中做拆除）
 constexpr UINT WM_MT_WEBVIEW_REBUILD = WM_APP + 4;  // 重建 WebView2 环境与控件（浏览器进程退出后）
+constexpr UINT WM_MT_WEBVIEW_RETRY   = WM_APP + 5;  // 用户主动恢复界面（与托盘菜单走同一个入口，供测试驱动）
 
 // 定时器
 constexpr UINT_PTR IDT_JS_TIMER = 0x7101;

@@ -39,10 +39,14 @@ bool HostApp::startup(HINSTANCE inst, const std::wstring& appRootW, HostEventSin
   media_.setEventSink(sink_);
 
   webview_.setQuitHandler([this] { quitApp(); });
-  // 恢复达到重试上限：界面已经不可用，必须让用户明确知道需要重启，而不是留一个死界面
+  // 恢复达到重试上限：界面已经不可用，必须让用户明确知道怎么继续用，而不是留一个死界面
   webview_.setRecoveryGaveUpHandler([this] {
     tray_.notify(L"MateTV 界面已停止",
-                 L"界面进程反复异常退出，已停止自动恢复。请右键托盘图标退出后重新启动应用。");
+                 L"界面进程反复异常退出，已停止自动恢复。右键托盘图标选择「重新启动界面」即可恢复。");
+  });
+  // 失败提示可见性变化：由宿主自己重绘窗口，不经过 WebView / 渲染层 JS / IPC
+  webview_.setRecoveryUiHandler([this] {
+    if (HWND h = window_.hwnd()) InvalidateRect(h, nullptr, TRUE);
   });
   // 首次导航完成后铺屏 + 沉底 + 显示（对齐原版 ready-to-show 时序）
   webview_.setFirstShowHandler([this] {
@@ -114,8 +118,28 @@ LRESULT HostApp::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       webview_.performRebuild();
       return 0;
 
+    case WM_MT_WEBVIEW_RETRY:
+      // 与托盘菜单走同一个入口：供自动化在无法点击模态菜单时驱动"用户主动恢复"
+      webview_.userRetry("message");
+      return 0;
+
+    case WM_PAINT: {
+      // 界面进程已放弃恢复时，窗口内容由宿主自己绘制（WebView 已销毁，无渲染层可依赖）
+      if (!webview_.failureScreenVisible()) return DefWindowProcW(hwnd, msg, wp, lp);
+      PAINTSTRUCT ps{};
+      HDC hdc = BeginPaint(hwnd, &ps);
+      RECT rc{};
+      GetClientRect(hwnd, &rc);
+      paintRecoveryFailure(hdc, rc);
+      EndPaint(hwnd, &ps);
+      logFailureScreenIfNeeded(rc);
+      return 0;
+    }
+
     case WM_SIZE:
       webview_.updateBounds();
+      // 尺寸变化后提示需要整块重绘（含最小化后恢复导致的尺寸/可见性变化）
+      if (webview_.failureScreenVisible()) InvalidateRect(hwnd, nullptr, TRUE);
       return 0;
 
     case WM_SETFOCUS:
@@ -165,6 +189,7 @@ LRESULT HostApp::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       // 第二实例：恢复到前台
       window_.restore(false);
       emit("window", "show");
+      if (webview_.failureScreenVisible()) InvalidateRect(hwnd, nullptr, TRUE);
       return 0;
 
     case WM_QUERYENDSESSION:
@@ -239,6 +264,83 @@ bool HostApp::activateRunningWindow(const std::string& exePath) {
 // ==================== HostServices：托盘 ====================
 
 int HostApp::showTrayPopup(const std::vector<TrayMenuItem>& items) { return tray_.showPopup(items); }
+
+// ==================== HostServices：界面恢复 ====================
+
+void HostApp::retryWebView() { webview_.userRetry("tray"); }
+
+// 原生失败提示：纯 GDI，不碰 WebView、不调渲染层 JS、不经 IPC。
+// 触发条件是"已有重试上限 + WebView 已销毁"，因此这里能画出来的前提正是界面进程真的不可用。
+void HostApp::paintRecoveryFailure(HDC hdc, const RECT& rc) {
+  const int width = rc.right - rc.left;
+  const int height = rc.bottom - rc.top;
+  if (width <= 0 || height <= 0) return;
+
+  // 背景自己填满：WebView 销毁后没有子窗口覆盖，不填会露出上一帧残留
+  HBRUSH bg = CreateSolidBrush(RGB(24, 26, 29));
+  FillRect(hdc, &rc, bg);
+  DeleteObject(bg);
+
+  const int dpi = GetDeviceCaps(hdc, LOGPIXELSY);
+  auto makeFont = [dpi](int px, int weight) {
+    return CreateFontW(-MulDiv(px, dpi > 0 ? dpi : 96, 96), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                       DEFAULT_PITCH, L"Microsoft YaHei UI");
+  };
+
+  struct Seg {
+    const wchar_t* text;
+    int px;
+    int weight;
+    COLORREF color;
+    int gapAfter;
+  };
+  const Seg segs[] = {
+      {L"界面恢复失败", 30, FW_SEMIBOLD, RGB(236, 238, 241), 26},
+      {L"MateTV 的界面进程反复异常退出，自动恢复已停止。", 19, FW_NORMAL, RGB(180, 186, 194), 12},
+      {L"右键点击任务栏托盘里的 MateTV 图标，选择「重新启动界面」即可恢复。",
+       19, FW_NORMAL, RGB(180, 186, 194), 12},
+      {L"若仍无法恢复，请选择「退出」后重新启动应用。", 16, FW_NORMAL, RGB(134, 141, 149), 0},
+  };
+  const int sideMargin = (width / 10) > 32 ? width / 10 : 32;
+  const int textWidth = width - sideMargin * 2;
+
+  SetBkMode(hdc, TRANSPARENT);
+
+  // 先量总高再垂直居中：窗口被缩小时文字会自动换行，提示仍然完整可见
+  int total = 0;
+  int heights[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 4; ++i) {
+    HFONT f = makeFont(segs[i].px, segs[i].weight);
+    HGDIOBJ old = SelectObject(hdc, f);
+    RECT calc{0, 0, textWidth, 0};
+    DrawTextW(hdc, segs[i].text, -1, &calc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+    heights[i] = calc.bottom - calc.top;
+    SelectObject(hdc, old);
+    DeleteObject(f);
+    total += heights[i] + segs[i].gapAfter;
+  }
+
+  int y = rc.top + (height - total) / 2;
+  if (y < rc.top + 24) y = rc.top + 24;
+  for (int i = 0; i < 4; ++i) {
+    HFONT f = makeFont(segs[i].px, segs[i].weight);
+    HGDIOBJ old = SelectObject(hdc, f);
+    SetTextColor(hdc, segs[i].color);
+    RECT r{rc.left + sideMargin, y, rc.left + sideMargin + textWidth, y + heights[i]};
+    DrawTextW(hdc, segs[i].text, -1, &r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(hdc, old);
+    DeleteObject(f);
+    y += heights[i] + segs[i].gapAfter;
+  }
+}
+
+void HostApp::logFailureScreenIfNeeded(const RECT& rc) {
+  if (failScreenLogged_) return;
+  failScreenLogged_ = true;
+  logLine("[recovery] failure screen painted " + std::to_string(rc.right) + "x" +
+          std::to_string(rc.bottom));
+}
 
 // ==================== HostServices：系统 ====================
 

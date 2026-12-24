@@ -383,6 +383,7 @@ globalThis.__onTrayClick = (msgCode) => {
       { label: '毛玻璃高斯模糊', checked: !!s.glass },
       { label: '开机自启', checked: !!s.autostart },
       { sep: true },
+      { label: '重新启动界面' },
       { label: '退出' },
     ];
     const sel = N.trayPopup(items);
@@ -392,7 +393,9 @@ globalThis.__onTrayClick = (msgCode) => {
     else if (sel === 3) { handlers.get('pick-wallpaper')({}); }
     else if (sel === 4) { setSetting('glass', !s.glass); }
     else if (sel === 5) { setSetting('autostart', !s.autostart); }
-    else if (sel === 7) { quitApp(); }
+    // 界面进程故障后唯一的自助恢复入口：不依赖 WebView，界面不可用时菜单仍然可用
+    else if (sel === 7) { try { N.retryWebView(); } catch (e) { console.error('[recovery] retryWebView failed', e && e.message); } }
+    else if (sel === 8) { quitApp(); }
   } else if (msgCode === 'left') { // 左键：显示桌面
     win.restore(); win.show(); sendToBottom();
   }

@@ -51,6 +51,13 @@ class WebViewHost {
   void setFirstShowHandler(std::function<void()> handler) { firstShowHandler_ = std::move(handler); }
   // 恢复达到重试上限、不再自动重建时通知宿主（用于让用户明确知道需要重启）
   void setRecoveryGaveUpHandler(std::function<void()> handler) { recoveryGaveUpHandler_ = std::move(handler); }
+  // 失败提示的可见性可能变化（放弃恢复 / 用户重试成功）：宿主据此重绘窗口
+  void setRecoveryUiHandler(std::function<void()> handler) { recoveryUiHandler_ = std::move(handler); }
+  // 用户主动恢复（托盘菜单"重新启动界面"）。source 只用于日志区分来源。
+  // 清除放弃状态并启动新一轮重建；恢复进行中会拒绝，避免重复点击并发重建。
+  void userRetry(const char* source);
+  // 是否应显示原生失败提示：已达重试上限且 WebView 已被销毁（窗口只剩宿主自己）
+  bool failureScreenVisible() const { return policy_.gaveUp && !webview_; }
   // 由宿主脚本（main_host.js 的裸初始化）调用的窗口收发口，用于启动与状态重放
   void onNavigationCompleted(bool success, int webErrorStatus);
   // 渲染层上报的首屏阶段（skeleton / interactive / full）
@@ -75,6 +82,8 @@ class WebViewHost {
   void teardownWebView();
   void scheduleRebuild(const char* reason);
   void logRecovery(const std::string& line);
+  // 失败提示可见性变化后通知宿主重绘
+  void notifyRecoveryUi();
 
   void runVerifyCapture();
   // 抓取 WebView 内容到指定路径（不受窗口遮挡影响，用于首屏取证）
@@ -103,11 +112,13 @@ class WebViewHost {
   std::function<void()> quitHandler_;
   std::function<void()> firstShowHandler_;
   std::function<void()> recoveryGaveUpHandler_;
+  std::function<void()> recoveryUiHandler_;
   bool verifyScheduled_ = false;
   bool shownOnce_ = false;
   bool fallbackArmed_ = false;
   bool closed_ = false;
   bool gaveUpNotified_ = false;  // 重试上限提示只发一次
+  bool failUiPosted_ = false;    // 已排队一次"销毁死控件并露失败提示"，避免重复投递
   std::mutex bootMu_;
   std::map<std::string, uint64_t> bootMarks_;
 

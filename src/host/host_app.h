@@ -69,6 +69,7 @@ class HostApp : public HostServices {
   bool activateRunningWindow(const std::string& exePath) override;
 
   int showTrayPopup(const std::vector<TrayMenuItem>& items) override;
+  void retryWebView() override;
 
   std::string getEnvVar(const std::string& name) const override;
   std::string hostname() const override;
@@ -123,6 +124,10 @@ class HostApp : public HostServices {
   static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
   LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
   void emit(const char* name, const std::string& payload);
+  // 恢复失败的原生提示：不依赖 WebView / 渲染层 JS / IPC，直接 GDI 绘制
+  void paintRecoveryFailure(HDC hdc, const RECT& rc);
+  // 绘制一次非空提示后记录尺寸，作为"提示确实被画出来"的可验证证据
+  void logFailureScreenIfNeeded(const RECT& rc);
 
   WindowManager window_;
   TrayManager tray_;
@@ -140,6 +145,7 @@ class HostApp : public HostServices {
   std::wstring appRootW_;
   bool quitting_ = false;
   bool quitMessagePosted_ = false;
+  bool failScreenLogged_ = false;  // 失败提示绘制日志只记一次
 };
 
 } // namespace mt

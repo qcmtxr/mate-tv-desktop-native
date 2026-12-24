@@ -202,6 +202,54 @@ static void case_abort() {
   check(s.gaveUp, "abort: gaveUp after persistent failure");
 }
 
+// 用户主动重试：唯一能清除 gaveUp 的入口，且必须重置窗口预算
+static void case_user_retry() {
+  rec::State s;
+  const uint64_t t0 = 1000;
+  for (int i = 0; i < 2; ++i) {
+    (void)rec::onProcessFailed(s, K_BROWSER);
+    check(begin(s, t0 + (uint64_t)i * 10), "user-retry: auto rebuild accepted");
+    rec::finishRebuild(s);
+  }
+  (void)rec::onProcessFailed(s, K_BROWSER);
+  check(!begin(s, t0 + 30), "user-retry: auto budget exhausted");
+  check(s.gaveUp, "user-retry: gaveUp latched");
+
+  // 重试进行中不允许再次重试（托盘连点不会并发重建）
+  check(rec::beginUserRetry(s, t0 + 40), "user-retry: first request accepted");
+  check(!s.gaveUp, "user-retry: gaveUp cleared");
+  check(s.rebuildPending, "user-retry: pending set");
+  check(!rec::beginUserRetry(s, t0 + 41), "user-retry: duplicate request refused while pending");
+  check(s.rebuildStamps.empty(), "user-retry: manual retry does not consume the auto budget");
+  check(!begin(s, t0 + 42), "user-retry: auto rebuild blocked while the manual one is pending");
+
+  // 重试成功后拿到的是一整轮新预算（两次自动重建），不是一次
+  rec::finishRebuild(s);
+  (void)rec::onProcessFailed(s, K_BROWSER);
+  check(begin(s, t0 + 50), "user-retry: new budget slot 1");
+  rec::finishRebuild(s);
+  (void)rec::onProcessFailed(s, K_BROWSER);
+  check(begin(s, t0 + 60), "user-retry: new budget slot 2");
+  rec::finishRebuild(s);
+  (void)rec::onProcessFailed(s, K_BROWSER);
+  check(!begin(s, t0 + 70), "user-retry: new budget also caps at 2");
+  check(s.gaveUp, "user-retry: gaveUp again after the new budget is spent");
+
+  // 关闭后重试必须失效
+  rec::State c;
+  for (int i = 0; i < 2; ++i) {
+    (void)rec::onProcessFailed(c, K_BROWSER);
+    (void)begin(c, t0 + (uint64_t)i * 10);
+    rec::finishRebuild(c);
+  }
+  (void)rec::onProcessFailed(c, K_BROWSER);
+  check(!begin(c, t0 + 20), "user-retry: closing case exhausted the budget");
+  check(c.gaveUp, "user-retry: closing case reached gaveUp");
+  c.closing = true;
+  check(!rec::beginUserRetry(c, t0 + 30), "user-retry: refused after closing");
+  check(c.gaveUp, "user-retry: closing does not clear the give-up latch");
+}
+
 int main() {
   case_ordered();
   case_reversed();
@@ -216,6 +264,7 @@ int main() {
   case_retry_limit();
   case_window_rolls();
   case_abort();
+  case_user_retry();
   std::printf("recovery_policy: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;
 }
