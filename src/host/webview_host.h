@@ -5,6 +5,10 @@
 //
 // 生命周期：create() 成功后 WebView 就绪；close() 必须先于 Bridge 的 detach() 调用，
 //           以保证渲染进程可以正常退出。
+//
+// 故障恢复：浏览器主进程退出后，旧环境与控件都不可再用，必须重建（见 recovery_policy.h）。
+//           重建通过 PostMessage(WM_MT_WEBVIEW_REBUILD) 回到消息循环执行，不在 COM 事件
+//           回调栈里销毁当前对象；每次重建 generation_ 自增，旧代次的迟到回调一律丢弃。
 #include "../common/common.h"
 #include "../common/com_ptr.h"
 
@@ -16,6 +20,7 @@
 #include <vector>
 
 #include "WebView2.h"
+#include "recovery_policy.h"
 
 namespace mt {
 
@@ -44,12 +49,33 @@ class WebViewHost {
   void setQuitHandler(std::function<void()> handler) { quitHandler_ = std::move(handler); }
   // 首次显示入口（填充屏幕 + 沉底 + 显示）；何时触发由 requestShow 决定
   void setFirstShowHandler(std::function<void()> handler) { firstShowHandler_ = std::move(handler); }
+  // 恢复达到重试上限、不再自动重建时通知宿主（用于让用户明确知道需要重启）
+  void setRecoveryGaveUpHandler(std::function<void()> handler) { recoveryGaveUpHandler_ = std::move(handler); }
+  // 由宿主脚本（main_host.js 的裸初始化）调用的窗口收发口，用于启动与状态重放
   void onNavigationCompleted(bool success, int webErrorStatus);
   // 渲染层上报的首屏阶段（skeleton / interactive / full）
   void onBootStage(const std::string& stage);
   bool handleVerifyTimer(UINT_PTR timerId);
 
+  // ---------- 以下为 WebView2 事件入口（内部使用，由 handler 转发） ----------
+  void onEnvironmentReady(HRESULT hr, ICoreWebView2Environment* env, uint64_t gen);
+  void onControllerReady(HRESULT hr, ICoreWebView2Controller* created, uint64_t gen);
+  void onProcessFailedEvent(int kind, int reason, long exitCode, const std::string& desc, uint64_t gen);
+  void onBrowserProcessExitedEvent(int exitKind, uint64_t gen);
+  void onNavCompletedEvent(bool ok, int status, uint64_t gen);
+  // 在消息循环里执行真正的重建（由 WM_MT_WEBVIEW_REBUILD 触发）
+  void performRebuild();
+  // 恢复状态（供冒烟/测试读取与日志）
+  bool recoveryGaveUp() const { return policy_.gaveUp; }
+
  private:
+  bool loadLoader();
+  bool startEnvironment();
+  void attachHandlersAndNavigate(uint64_t gen);
+  void teardownWebView();
+  void scheduleRebuild(const char* reason);
+  void logRecovery(const std::string& line);
+
   void runVerifyCapture();
   // 抓取 WebView 内容到指定路径（不受窗口遮挡影响，用于首屏取证）
   void captureTo(const std::wstring& path);
@@ -66,19 +92,29 @@ class WebViewHost {
   std::wstring appRootW_;
   WebViewBridge* bridge_ = nullptr;
   HMODULE loaderDll_ = nullptr;
+  using CreateEnvWithOptionsFn = HRESULT (STDMETHODCALLTYPE*)(PCWSTR, PCWSTR,
+                                                              ICoreWebView2EnvironmentOptions*,
+                                                              ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+  CreateEnvWithOptionsFn createEnvFn_ = nullptr;
   Ptr<ICoreWebView2Environment> env_;
   Ptr<ICoreWebView2Controller> controller_;
   Ptr<ICoreWebView2> webview_;
   Ptr<ICoreWebView2_3> webview3_;
   std::function<void()> quitHandler_;
   std::function<void()> firstShowHandler_;
+  std::function<void()> recoveryGaveUpHandler_;
   bool verifyScheduled_ = false;
   bool shownOnce_ = false;
   bool fallbackArmed_ = false;
   bool closed_ = false;
+  bool gaveUpNotified_ = false;  // 重试上限提示只发一次
   std::mutex bootMu_;
   std::map<std::string, uint64_t> bootMarks_;
-  int processReloads_ = 0;
+
+  // 故障恢复
+  recovery::State policy_;
+  uint64_t generation_ = 0;      // 当前 WebView 代次；旧代次回调全部丢弃
+  int processReloads_ = 0;       // 渲染重载计数（旧字段保留，避免日志口径中断）
 };
 
 } // namespace mt

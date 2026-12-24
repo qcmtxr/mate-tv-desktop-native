@@ -190,11 +190,68 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
   HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr) override {
     logLine("[verify] capture preview hr=" + std::to_string(hr));
     std::wstring domOut = out_ + L".json";
-    const wchar_t script[] = LR"JS((function() {
+    // 设置写入探针（仅测试用）：MATE_VERIFY_SETTING_PROBE="lyrics=0" 时在抓快照前调用
+    // 一次 setSetting 并读回，用来验证"页面写入 → 宿主保存 → 重载后重新读到"的完整链路。
+    std::string probeKey;
+    bool probeVal = false, probeOn = false;
+    // 支持逗号分隔的多条写入（"lyrics=0,glow=0,lyrics=1"），用于构造连续快速切换
+    std::vector<std::pair<std::string, bool>> probeOps;
+    const std::string probeSpec = envStr("MATE_VERIFY_SETTING_PROBE");
+    if (probeSpec.size() > 3) {
+      size_t pos = 0;
+      while (pos <= probeSpec.size()) {
+        const size_t comma = probeSpec.find(',', pos);
+        const std::string item = probeSpec.substr(
+            pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        const size_t eq = item.find('=');
+        if (eq != std::string::npos && eq + 2 == item.size() && eq > 0 && eq <= 24) {
+          const std::string key = item.substr(0, eq);
+          const char v = item[eq + 1];
+          bool keyOk = !key.empty();
+          for (char c : key) if (!isalnum((static_cast<unsigned char>(c)))) keyOk = false;
+          if (keyOk && (v == '0' || v == '1')) probeOps.emplace_back(key, v == '1');
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+      }
+      if (!probeOps.empty()) {
+        probeKey = probeOps.back().first;   // 快照里报告最后一条
+        probeVal = probeOps.back().second;
+        probeOn = true;
+      }
+    }
+
+    std::wstring probeJs;
+    if (probeOn) {
+      // 只发起写入，不等待（ExecuteScript 不等 Promise）；读取走页面维护的同步快照。
+      // 多条按顺序连发，模拟用户连续快速切换设置。
+      for (const auto& op : probeOps) {
+        probeJs += L"try { window.desktop.setSetting(\"" + utf8ToWide(op.first) + L"\", " +
+                  (op.second ? L"true" : L"false") + L"); } catch (e) {}\n        ";
+      }
+    }
+
+    // 媒体命令探针（仅测试用）：MATE_VERIFY_MEDIA_CMD=toggle|play|pause|next|prev
+    // 只对文件名含 "dom0" 的快照执行一次，用于验证恢复后的命令链路是否真的到达媒体层，
+    // 以及是否出现"一次点击执行两次"（重复监听）。
+    const std::string mediaCmd = envStr("MATE_VERIFY_MEDIA_CMD");
+    if (!mediaCmd.empty() && out_.find(L"dom0") != std::wstring::npos &&
+        (mediaCmd == "toggle" || mediaCmd == "play" || mediaCmd == "pause" ||
+         mediaCmd == "next" || mediaCmd == "prev")) {
+      probeJs += L"try { window.desktop.mediaCommand(\"" + utf8ToWide(mediaCmd) + L"\"); } catch (e) {}\n        ";
+    }
+
+    const std::wstring script = std::wstring(LR"JS((function() {
       try {
         const imgs = Array.from(document.querySelectorAll('img'));
         const homeRow = document.getElementById('home-row');
-        return JSON.stringify({
+        // 设置侧验收：页面本次加载后从宿主读到的值（页面在启动/invalidations 时写入该快照）
+        const rawCfg = window.__settingsSnapshot;
+        const cfg = rawCfg ? { glass: rawCfg.glass, glow: rawCfg.glow, fullscreen: rawCfg.fullscreen,
+                               lyrics: rawCfg.lyrics, showTimeWeather: rawCfg.showTimeWeather,
+                               lastPage: rawCfg.lastPage, hasWallpaper: !!rawCfg.wallpaper,
+                               keys: Object.keys(rawCfg).length } : null;
+        )JS") + probeJs + LR"JS(return JSON.stringify({)JS" + LR"JS(
           dpr: window.devicePixelRatio,
           inner: [window.innerWidth, window.innerHeight],
           apiType: typeof window.desktop,
@@ -202,7 +259,28 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
           imgsLoaded: imgs.filter(i => i.complete && i.naturalWidth > 0).length,
           homeCards: homeRow ? homeRow.children.length : -1,
           bodyBg: getComputedStyle(document.body).backgroundColor,
-          firstCardRect: homeRow && homeRow.children[0] ? homeRow.children[0].getBoundingClientRect().toJSON() : null
+          firstCardRect: homeRow && homeRow.children[0] ? homeRow.children[0].getBoundingClientRect().toJSON() : null,
+          settings: cfg,
+          // 故障恢复验收：音乐卡片是否真的拿回状态（不是只看窗口是否重新出现）
+          music: (function() {
+            const card = document.getElementById('home-music');
+            if (!card) return { present: false };
+            const txt = (id) => { const n = document.getElementById(id); return n ? (n.textContent || '').trim() : ''; };
+            const cover = document.getElementById('music-cover');
+            const fill = document.getElementById('music-progress-fill');
+            const btn = (id) => { const n = document.getElementById(id); return !!n && !n.hidden; };
+            return {
+              present: true,
+              cls: card.className,
+              tag: txt('music-tag'),
+              name: txt('music-name'),
+              sub: txt('music-sub'),
+              time: txt('music-time') + ' / ' + txt('music-duration'),
+              coverLoaded: !!(cover && cover.complete && cover.naturalWidth > 0),
+              progressWidth: fill ? Math.round(fill.getBoundingClientRect().width * 100) / 100 : -1,
+              btns: { prev: btn('music-prev'), play: btn('music-play'), next: btn('music-next') }
+            };
+          })()
         });
       } catch (e) {
         return JSON.stringify({ error: String(e && (e.stack || e.message)) });
@@ -210,7 +288,7 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
     })())JS";
     auto* done = new ExecScriptDone(domOut);
     done->setQuitHandler(quitHandler_);
-    if (webview_) webview_->ExecuteScript(script, done);
+    if (webview_) webview_->ExecuteScript(script.c_str(), done);
     else delete done;
     return S_OK;
   }
@@ -222,20 +300,114 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
   ICoreWebView2* webview_ = nullptr;
 };
 
-using CreateEnvWithOptionsFn = HRESULT(STDAPICALLTYPE*)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
-                                                            ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+// ---------- WebView2 事件处理器（只转发；所有决策集中在 WebViewHost） ----------
+// 每个 handler 携带创建它时的代次：重建之后旧控件的迟到回调在 owner 侧被丢弃。
+const GUID IID_EnvCompletedH = IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler;
+class EnvironmentCompleted : public HandlerBase<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, &IID_EnvCompletedH> {
+ public:
+  EnvironmentCompleted(WebViewHost* owner, uint64_t gen) : owner_(owner), gen_(gen) {}
+  HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Environment* env) override {
+    owner_->onEnvironmentReady(result, env, gen_);
+    return S_OK;
+  }
+
+ private:
+  WebViewHost* owner_;
+  uint64_t gen_;
+};
+
+const GUID IID_CtrlCompletedH = IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler;
+class ControllerCompleted : public HandlerBase<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, &IID_CtrlCompletedH> {
+ public:
+  ControllerCompleted(WebViewHost* owner, uint64_t gen) : owner_(owner), gen_(gen) {}
+  HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Controller* created) override {
+    owner_->onControllerReady(result, created, gen_);
+    return S_OK;
+  }
+
+ private:
+  WebViewHost* owner_;
+  uint64_t gen_;
+};
+
+const GUID IID_NavCompletedH = IID_ICoreWebView2NavigationCompletedEventHandler;
+class NavCompleted : public HandlerBase<ICoreWebView2NavigationCompletedEventHandler, &IID_NavCompletedH> {
+ public:
+  NavCompleted(WebViewHost* owner, uint64_t gen) : owner_(owner), gen_(gen) {}
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) override {
+    BOOL ok = FALSE;
+    int status = 0;
+    if (args) {
+      args->get_IsSuccess(&ok);
+      COREWEBVIEW2_WEB_ERROR_STATUS st{};
+      args->get_WebErrorStatus(&st);
+      status = (int)st;
+    }
+    owner_->onNavCompletedEvent(ok != FALSE, status, gen_);
+    return S_OK;
+  }
+
+ private:
+  WebViewHost* owner_;
+  uint64_t gen_;
+};
+
+const GUID IID_ProcFailedH = IID_ICoreWebView2ProcessFailedEventHandler;
+class ProcFailed : public HandlerBase<ICoreWebView2ProcessFailedEventHandler, &IID_ProcFailedH> {
+ public:
+  ProcFailed(WebViewHost* owner, uint64_t gen) : owner_(owner), gen_(gen) {}
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) override {
+    int kind = -1, reason = -1;
+    int32_t exitCode = 0;
+    std::string desc;
+    if (args) {
+      COREWEBVIEW2_PROCESS_FAILED_KIND k{};
+      if (SUCCEEDED(args->get_ProcessFailedKind(&k))) kind = (int)k;
+      Ptr<ICoreWebView2ProcessFailedEventArgs2> a2;
+      if (SUCCEEDED(args->QueryInterface(IID_ICoreWebView2ProcessFailedEventArgs2, (void**)a2.put())) && a2) {
+        COREWEBVIEW2_PROCESS_FAILED_REASON r{};
+        if (SUCCEEDED(a2->get_Reason(&r))) reason = (int)r;
+        a2->get_ExitCode(&exitCode);
+        LPWSTR d = nullptr;
+        if (SUCCEEDED(a2->get_ProcessDescription(&d)) && d) {
+          desc = wideToUtf8(d);
+          CoTaskMemFree(d);
+        }
+      }
+    }
+    owner_->onProcessFailedEvent(kind, reason, (long)exitCode, desc, gen_);
+    return S_OK;
+  }
+
+ private:
+  WebViewHost* owner_;
+  uint64_t gen_;
+};
+
+const GUID IID_BrowserExitedH = IID_ICoreWebView2BrowserProcessExitedEventHandler;
+class BrowserExited : public HandlerBase<ICoreWebView2BrowserProcessExitedEventHandler, &IID_BrowserExitedH> {
+ public:
+  BrowserExited(WebViewHost* owner, uint64_t gen) : owner_(owner), gen_(gen) {}
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2Environment*, ICoreWebView2BrowserProcessExitedEventArgs* args) override {
+    int exitKind = -1;
+    if (args) {
+      COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND k{};
+      if (SUCCEEDED(args->get_BrowserProcessExitKind(&k))) exitKind = (int)k;
+    }
+    owner_->onBrowserProcessExitedEvent(exitKind, gen_);
+    return S_OK;
+  }
+
+ private:
+  WebViewHost* owner_;
+  uint64_t gen_;
+};
 
 } // namespace
 
 WebViewHost::~WebViewHost() { close(); }
 
-bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge* bridge) {
-  hwnd_ = hwnd;
-  appRootW_ = appRootW;
-  bridge_ = bridge;
-  closed_ = false;
-  markBoot("webview_create");
-
+bool WebViewHost::loadLoader() {
   if (!loaderDll_) {
     loaderDll_ = LoadLibraryW(L"WebView2Loader.dll");
     if (!loaderDll_) loaderDll_ = LoadLibraryW((appRootW_ + L"\\WebView2Loader.dll").c_str());
@@ -244,210 +416,31 @@ bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge*
     logLine("[webview] WebView2Loader.dll not found");
     return false;
   }
-  auto createFn = (CreateEnvWithOptionsFn)GetProcAddress(loaderDll_, "CreateCoreWebView2EnvironmentWithOptions");
-  if (!createFn) {
-    logLine("[webview] export missing");
-    return false;
+  if (!createEnvFn_) {
+    createEnvFn_ = (CreateEnvWithOptionsFn)GetProcAddress(loaderDll_, "CreateCoreWebView2EnvironmentWithOptions");
+    if (!createEnvFn_) {
+      logLine("[webview] export missing");
+      return false;
+    }
   }
+  return true;
+}
 
-  // 控制器创建完成后才注册 Bridge 通道
-  class ControllerCompleted : public HandlerBase<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, nullptr> {
-   public:
-    ControllerCompleted(WebViewHost* owner, WebViewBridge* bridge) : owner_(owner), bridge_(bridge) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-      if (!ppv) return E_POINTER;
-      if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)) {
-        *ppv = this;
-        AddRef();
-        return S_OK;
-      }
-      *ppv = nullptr;
-      return E_NOINTERFACE;
-    }
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Controller* created) override {
-      if (FAILED(result) || !created) {
-        logLine("[webview] controller creation failed hr=" + std::to_string(result));
-        return S_OK;
-      }
-      owner_->controller_.reset(created);
+bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge* bridge) {
+  hwnd_ = hwnd;
+  appRootW_ = appRootW;
+  bridge_ = bridge;
+  closed_ = false;
+  policy_.closing = false;
+  markBoot("webview_create");
+  if (!loadLoader()) return false;
+  return startEnvironment();
+}
 
-      Ptr<ICoreWebView2> wv;
-      created->get_CoreWebView2(wv.put());
-      owner_->webview_.reset(wv.get());
-      if (owner_->webview_) {
-        Ptr<ICoreWebView2_3> wv3;
-        owner_->webview_->QueryInterface(IID_ICoreWebView2_3, (void**)wv3.put());
-        if (wv3) {
-          HRESULT hrMap = wv3->SetVirtualHostNameToFolderMapping(
-              kVirtualHostName, (owner_->appRootW_ + L"\\renderer").c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-          logLine("[webview] SetVirtualHostNameToFolderMapping hr=" + std::to_string(hrMap));
-          owner_->webview3_.reset(wv3.get());
-        }
-        Ptr<ICoreWebView2Settings> settings;
-        if (SUCCEEDED(owner_->webview_->get_Settings(settings.put())) && settings) {
-          settings->put_IsScriptEnabled(TRUE);
-          settings->put_AreDefaultScriptDialogsEnabled(TRUE);
-          settings->put_IsWebMessageEnabled(TRUE);
-          settings->put_IsStatusBarEnabled(FALSE);
-          // 与原版一致：桌面层是常驻 UI，不是浏览器——关闭默认右键菜单与 DevTools，
-          // 并关闭浏览器加速键（F5/Ctrl+R 会重载桌面页）
-          settings->put_AreDefaultContextMenusEnabled(FALSE);
-          settings->put_AreDevToolsEnabled(FALSE);
-        }
-        // AreBrowserAcceleratorKeysEnabled 在 Settings3 上
-        Ptr<ICoreWebView2Settings3> settings3;
-        if (SUCCEEDED(owner_->webview_->get_Settings(settings.put())) && settings &&
-            SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings3, (void**)settings3.put())) && settings3) {
-          settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
-        }
-      }
-
-      Ptr<ICoreWebView2Controller3> ctrl3;
-      owner_->controller_->QueryInterface(IID_ICoreWebView2Controller3, (void**)ctrl3.put());
-      if (ctrl3) {
-        ctrl3->put_ShouldDetectMonitorScaleChanges(FALSE);
-        ctrl3->put_RasterizationScale(1.0);
-      }
-      owner_->updateBounds();
-      owner_->controller_->put_IsVisible(TRUE);
-
-      if (owner_->webview_) {
-        // Bridge 注册 WebView→Native 通道（消息、资源、权限）
-        if (bridge_) bridge_->attach(owner_->webview_.get(), owner_->env_.get());
-
-        // 导航完成 → Bridge（消息缓存补发）+ WebViewHost（视觉验证钩子）
-        class NavHandler : public HandlerBase<ICoreWebView2NavigationCompletedEventHandler, nullptr> {
-         public:
-          NavHandler(WebViewHost* owner, WebViewBridge* bridge) : owner_(owner), bridge_(bridge) {}
-          HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-            if (!ppv) return E_POINTER;
-            if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ICoreWebView2NavigationCompletedEventHandler)) {
-              *ppv = this;
-              AddRef();
-              return S_OK;
-            }
-            *ppv = nullptr;
-            return E_NOINTERFACE;
-          }
-          HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) override {
-            BOOL ok = FALSE;
-            int status = 0;
-            if (args) {
-              args->get_IsSuccess(&ok);
-              COREWEBVIEW2_WEB_ERROR_STATUS st{};
-              args->get_WebErrorStatus(&st);
-              status = (int)st;
-            }
-            if (bridge_) bridge_->onNavigationCompleted(ok != FALSE, status);
-            owner_->onNavigationCompleted(ok != FALSE, status);
-            return S_OK;
-          }
-
-         private:
-          WebViewHost* owner_;
-          WebViewBridge* bridge_;
-        };
-        EventRegistrationToken navTok{};
-        owner_->webview_->add_NavigationCompleted(new NavHandler(owner_, bridge_), &navTok);
-
-        // 渲染进程崩溃恢复（对齐原版 unresponsive 兜底：重载限 2 次）
-        class ProcFailHandler : public HandlerBase<ICoreWebView2ProcessFailedEventHandler, nullptr> {
-         public:
-          explicit ProcFailHandler(WebViewHost* owner) : owner_(owner) { iid_ = IID_ICoreWebView2ProcessFailedEventHandler; }
-          HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-            if (!ppv) return E_POINTER;
-            if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, iid_)) { *ppv = this; AddRef(); return S_OK; }
-            *ppv = nullptr;
-            return E_NOINTERFACE;
-          }
-          HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) override {
-            if (!args) return S_OK;
-            COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
-            args->get_ProcessFailedKind(&kind);
-            logLine("[webview] process failed kind=" + std::to_string((int)kind));
-            if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) return S_OK;  // 环境已死，无处重载
-            if (owner_->processReloads_ >= 2) {
-              logLine("[webview] render process failed repeatedly, giving up reload");
-              return S_OK;
-            }
-            owner_->processReloads_++;
-            owner_->webview_->Navigate(kWebIndexUrl);
-            return S_OK;
-          }
-
-         private:
-          WebViewHost* owner_;
-          GUID iid_{};
-        };
-        EventRegistrationToken procTok{};
-        owner_->webview_->add_ProcessFailed(new ProcFailHandler(owner_), &procTok);
-
-        // 注入 Web 层桥接脚本（window.desktop 白名单通道）
-        std::string bridgePath = wideToUtf8(owner_->appRootW_) + "\\js\\bridge.js";
-        FILE* f = fopen(bridgePath.c_str(), "rb");
-        if (f) {
-          fseek(f, 0, SEEK_END);
-          long sz = ftell(f);
-          fseek(f, 0, SEEK_SET);
-          std::string code(sz > 0 ? sz : 0, '\0');
-          if (sz > 0) fread(code.data(), 1, (size_t)sz, f);
-          fclose(f);
-          std::wstring wcode = utf8ToWide(code);
-          owner_->webview_->AddScriptToExecuteOnDocumentCreated(wcode.c_str(), nullptr);
-        } else {
-          logLine("[webview] bridge.js missing!");
-        }
-        owner_->markBoot("navigate");
-        owner_->webview_->Navigate(kWebIndexUrl);
-        // 显示兜底：骨架信号与导航完成都没到时不无限等待
-        if (owner_->hwnd_ && !owner_->shownOnce_) {
-          SetTimer(owner_->hwnd_, IDT_BOOT_SHOW_FALLBACK, kBootShowFallbackMs, nullptr);
-          owner_->fallbackArmed_ = true;
-        }
-
-        if (GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
-          SetTimer(owner_->hwnd_, IDT_VERIFY_CAPTURE, 6000, nullptr);
-          SetTimer(owner_->hwnd_, IDT_VERIFY_EXIT, 20000, nullptr);
-        }
-      }
-      return S_OK;
-    }
-
-   private:
-    WebViewHost* owner_;
-    WebViewBridge* bridge_;
-  };
-
-  class EnvironmentCompleted : public HandlerBase<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, nullptr> {
-   public:
-    EnvironmentCompleted(WebViewHost* owner, WebViewBridge* bridge) : owner_(owner), bridge_(bridge) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-      if (!ppv) return E_POINTER;
-      if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)) {
-        *ppv = this;
-        AddRef();
-        return S_OK;
-      }
-      *ppv = nullptr;
-      return E_NOINTERFACE;
-    }
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Environment* env) override {
-      if (FAILED(result) || !env) {
-        logLine("[webview] environment creation failed hr=" + std::to_string(result));
-        MessageBoxW(owner_->hwnd_, L"WebView2 运行时初始化失败，请安装或修复 Microsoft Edge WebView2 Runtime。",
-                    L"MateTV Desktop", MB_ICONERROR | MB_OK);
-        if (owner_->quitHandler_) owner_->quitHandler_();
-        return S_OK;
-      }
-      owner_->env_.reset(env);
-      owner_->env_->CreateCoreWebView2Controller(owner_->hwnd_, new ControllerCompleted(owner_, bridge_));
-      return S_OK;
-    }
-
-   private:
-    WebViewHost* owner_;
-    WebViewBridge* bridge_;
-  };
+// 创建环境。首次创建与故障重建共用同一条路径，唯一区别是代次自增。
+bool WebViewHost::startEnvironment() {
+  if (closed_ || !hwnd_ || !createEnvFn_) return false;
+  const uint64_t gen = ++generation_;
 
   Ptr<ICoreWebView2EnvironmentOptions> opts;
   opts.reset(new EnvOptions());
@@ -459,8 +452,8 @@ bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge*
   std::wstring userDataDir = userBase + L"\\webview2";
   CreateDirectoryW(userBase.c_str(), nullptr);
   CreateDirectoryW(userDataDir.c_str(), nullptr);
-  HRESULT hr = createFn(nullptr, userDataDir.c_str(), opts.get(),
-                        new EnvironmentCompleted(this, bridge));
+
+  HRESULT hr = createEnvFn_(nullptr, userDataDir.c_str(), opts.get(), new EnvironmentCompleted(this, gen));
   if (FAILED(hr)) {
     char b[32];
     snprintf(b, 32, "0x%08X", (unsigned)hr);
@@ -470,13 +463,266 @@ bool WebViewHost::create(HWND hwnd, const std::wstring& appRootW, WebViewBridge*
   return true;
 }
 
+void WebViewHost::onEnvironmentReady(HRESULT hr, ICoreWebView2Environment* env, uint64_t gen) {
+  if (gen != generation_ || closed_) {
+    logLine("[recovery] stale environment callback ignored gen=" + std::to_string(gen));
+    return;
+  }
+  if (FAILED(hr) || !env) {
+    logLine("[webview] environment creation failed hr=" + std::to_string(hr));
+    if (!policy_.browserLost && policy_.rebuilds == 0) {
+      // 首次创建就失败：运行时缺失或损坏，提示后退出（保持既有行为）
+      MessageBoxW(hwnd_, L"WebView2 运行时初始化失败，请安装或修复 Microsoft Edge WebView2 Runtime。",
+                  L"MateTV Desktop", MB_ICONERROR | MB_OK);
+      if (quitHandler_) quitHandler_();
+      return;
+    }
+    recovery::abortRebuild(policy_);
+    logRecovery("environment creation failed during recovery");
+    return;
+  }
+  env_.reset(env);
+
+  // 环境级 BrowserProcessExited：崩溃与正常关闭都会来，是否恢复由 closing 标记决定。
+  Ptr<ICoreWebView2Environment5> env5;
+  if (SUCCEEDED(env_->QueryInterface(IID_ICoreWebView2Environment5, (void**)env5.put())) && env5) {
+    EventRegistrationToken tok{};
+    HRESULT ehr = env5->add_BrowserProcessExited(new BrowserExited(this, gen), &tok);
+    if (FAILED(ehr)) {
+      logLine("[recovery] add_BrowserProcessExited hr=" + std::to_string(ehr));
+    } else {
+      logLine("[recovery] BrowserProcessExited subscribed gen=" + std::to_string(gen));
+    }
+  } else {
+    logLine("[recovery] ICoreWebView2Environment5 unavailable; browser-process recovery disabled");
+  }
+
+  env_->CreateCoreWebView2Controller(hwnd_, new ControllerCompleted(this, gen));
+}
+
+void WebViewHost::onControllerReady(HRESULT hr, ICoreWebView2Controller* created, uint64_t gen) {
+  if (gen != generation_ || closed_) {
+    logLine("[recovery] stale controller callback ignored gen=" + std::to_string(gen));
+    return;
+  }
+  if (FAILED(hr) || !created) {
+    logLine("[webview] controller creation failed hr=" + std::to_string(hr));
+    recovery::abortRebuild(policy_);
+    logRecovery("controller creation failed");
+    return;
+  }
+  controller_.reset(created);
+
+  Ptr<ICoreWebView2> wv;
+  created->get_CoreWebView2(wv.put());
+  webview_.reset(wv.get());
+  if (webview_) {
+    Ptr<ICoreWebView2_3> wv3;
+    webview_->QueryInterface(IID_ICoreWebView2_3, (void**)wv3.put());
+    if (wv3) {
+      HRESULT hrMap = wv3->SetVirtualHostNameToFolderMapping(
+          kVirtualHostName, (appRootW_ + L"\\renderer").c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
+      logLine("[webview] SetVirtualHostNameToFolderMapping hr=" + std::to_string(hrMap));
+      webview3_.reset(wv3.get());
+    }
+    Ptr<ICoreWebView2Settings> settings;
+    if (SUCCEEDED(webview_->get_Settings(settings.put())) && settings) {
+      settings->put_IsScriptEnabled(TRUE);
+      settings->put_AreDefaultScriptDialogsEnabled(TRUE);
+      settings->put_IsWebMessageEnabled(TRUE);
+      settings->put_IsStatusBarEnabled(FALSE);
+      // 与原版一致：桌面层是常驻 UI，不是浏览器——关闭默认右键菜单与 DevTools，
+      // 并关闭浏览器加速键（F5/Ctrl+R 会重载桌面页）
+      settings->put_AreDefaultContextMenusEnabled(FALSE);
+      settings->put_AreDevToolsEnabled(FALSE);
+    }
+    // AreBrowserAcceleratorKeysEnabled 在 Settings3 上
+    Ptr<ICoreWebView2Settings3> settings3;
+    if (SUCCEEDED(webview_->get_Settings(settings.put())) && settings &&
+        SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings3, (void**)settings3.put())) && settings3) {
+      settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+    }
+  }
+
+  Ptr<ICoreWebView2Controller3> ctrl3;
+  controller_->QueryInterface(IID_ICoreWebView2Controller3, (void**)ctrl3.put());
+  if (ctrl3) {
+    ctrl3->put_ShouldDetectMonitorScaleChanges(FALSE);
+    ctrl3->put_RasterizationScale(1.0);
+  }
+  updateBounds();
+  controller_->put_IsVisible(TRUE);
+
+  if (webview_) attachHandlersAndNavigate(gen);
+}
+
+void WebViewHost::attachHandlersAndNavigate(uint64_t gen) {
+  // Bridge 重新挂到新控件上：旧控件的消息通道随旧 WebView 一起释放
+  if (bridge_) bridge_->attach(webview_.get(), env_.get());
+
+  EventRegistrationToken tok{};
+  webview_->add_NavigationCompleted(new NavCompleted(this, gen), &tok);
+  webview_->add_ProcessFailed(new ProcFailed(this, gen), &tok);
+
+  // 注入 Web 层桥接脚本（window.desktop 白名单通道）
+  std::string bridgePath = wideToUtf8(appRootW_) + "\\js\\bridge.js";
+  FILE* f = fopen(bridgePath.c_str(), "rb");
+  if (f) {
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    std::string code(sz > 0 ? sz : 0, '\0');
+    if (sz > 0) fread(code.data(), 1, (size_t)sz, f);
+    fclose(f);
+    std::wstring wcode = utf8ToWide(code);
+    webview_->AddScriptToExecuteOnDocumentCreated(wcode.c_str(), nullptr);
+  } else {
+    logLine("[webview] bridge.js missing!");
+  }
+
+  if (policy_.rebuilds > 0) {
+    // 重建路径：控件已经可用，恢复计数在这里收尾
+    recovery::finishRebuild(policy_);
+    // 重建后允许再抓一轮取证帧（文件名带 _rN 后缀），用于对比故障前后首屏
+    verifySlots_.clear();
+    logRecovery("rebuild complete, navigating to reload page");
+  } else {
+    markBoot("navigate");
+  }
+  webview_->Navigate(kWebIndexUrl);
+
+  // 显示兜底：骨架信号与导航完成都没到时不无限等待（仅在首次显示前武装）
+  if (hwnd_ && !shownOnce_) {
+    SetTimer(hwnd_, IDT_BOOT_SHOW_FALLBACK, kBootShowFallbackMs, nullptr);
+    fallbackArmed_ = true;
+  }
+
+  if (!verifyScheduled_ && GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
+    verifyScheduled_ = true;
+    SetTimer(hwnd_, IDT_VERIFY_CAPTURE, 6000, nullptr);
+    SetTimer(hwnd_, IDT_VERIFY_EXIT, 20000, nullptr);
+  }
+}
+
+void WebViewHost::teardownWebView() {
+  // 先让旧代次失效，再释放对象：任何在途的异步回调都会被 gen 校验挡掉
+  ++generation_;
+  if (bridge_) bridge_->detach();
+  webview_.reset();
+  webview3_.reset();
+  if (controller_) {
+    controller_->Close();
+    controller_.reset();
+  }
+  env_.reset();
+}
+
+void WebViewHost::scheduleRebuild(const char* reason) {
+  if (!recovery::beginRebuild(policy_, nowMs())) {
+    if (policy_.gaveUp) {
+      logRecovery("rebuild refused: retry limit reached, manual restart required");
+      // 只在第一次判定放弃时提示一次，避免每次事件都打扰用户
+      if (!gaveUpNotified_) {
+        gaveUpNotified_ = true;
+        if (recoveryGaveUpHandler_) recoveryGaveUpHandler_();
+      }
+    } else {
+      logRecovery(std::string("rebuild deduplicated from ") + reason);
+    }
+    return;
+  }
+  logRecovery(std::string("rebuild #") + std::to_string(policy_.rebuilds) + " scheduled from " + reason);
+  // 不在 COM 事件回调栈里销毁对象：回到消息循环再重建
+  if (!hwnd_ || !PostMessageW(hwnd_, WM_MT_WEBVIEW_REBUILD, 0, 0)) {
+    recovery::abortRebuild(policy_);
+    logRecovery("cannot post rebuild message");
+  }
+}
+
+void WebViewHost::performRebuild() {
+  if (closed_) {
+    logRecovery("rebuild skipped: closing");
+    recovery::abortRebuild(policy_);
+    return;
+  }
+  logRecovery("rebuild begin");
+  teardownWebView();
+  if (!startEnvironment()) {
+    recovery::abortRebuild(policy_);
+    logRecovery("rebuild failed: cannot start environment");
+  }
+}
+
+void WebViewHost::onProcessFailedEvent(int kind, int reason, long exitCode, const std::string& desc, uint64_t gen) {
+  if (gen != generation_) {
+    logLine("[recovery] stale process-failed ignored gen=" + std::to_string(gen));
+    return;
+  }
+  logLine(std::string("[webview] process failed kind=") + std::to_string(kind) + " (" + recovery::kindName(kind) +
+          ") reason=" + std::to_string(reason) + " exit=" + std::to_string(exitCode) +
+          (desc.empty() ? "" : " desc=" + desc));
+  // 测试开关：屏蔽 ProcessFailed(BROWSER_EXITED)，只留环境级 BrowserProcessExited 驱动恢复，
+  // 用来实测"环境事件单独到达"这条路径（生产不设此变量）。
+  if (kind == 0 && envStr("MATE_RECOVERY_IGNORE_PROCESSFAILED") == "1") {
+    logRecovery("browser-exited ProcessFailed ignored by MATE_RECOVERY_IGNORE_PROCESSFAILED");
+    return;
+  }
+  const recovery::Action act = recovery::onProcessFailed(policy_, kind);
+  logRecovery(std::string("process-failed action=") + recovery::actionName(act));
+  if (act == recovery::Action::Rebuild) {
+    scheduleRebuild("process-failed");
+    return;
+  }
+  if (act == recovery::Action::ReloadRender) {
+    if (!webview_) return;
+    ++processReloads_;
+    logRecovery("reload render process #" + std::to_string(processReloads_));
+    webview_->Navigate(kWebIndexUrl);
+    return;
+  }
+  if ((kind == 1 || kind == 2) && !policy_.closing && !policy_.browserLost && !policy_.gaveUp) {
+    logRecovery("render reload limit reached; giving up reload");
+  }
+}
+
+void WebViewHost::onBrowserProcessExitedEvent(int exitKind, uint64_t gen) {
+  if (gen != generation_) {
+    logLine("[recovery] stale browser-exited ignored gen=" + std::to_string(gen));
+    return;
+  }
+  logLine(std::string("[recovery] browser process exited kind=") + std::to_string(exitKind) +
+          (exitKind == 1 ? " (failed)" : " (normal)"));
+  const recovery::Action act = recovery::onBrowserProcessExited(policy_, exitKind);
+  logRecovery(std::string("browser-exited exitKind=") + std::to_string(exitKind) +
+              " action=" + recovery::actionName(act));
+  if (act == recovery::Action::Rebuild) scheduleRebuild("browser-exited");
+}
+
+void WebViewHost::onNavCompletedEvent(bool ok, int status, uint64_t gen) {
+  if (gen != generation_) {
+    logLine("[recovery] stale navigation-completed ignored gen=" + std::to_string(gen));
+    return;
+  }
+  if (bridge_) bridge_->onNavigationCompleted(ok, status);
+  onNavigationCompleted(ok, status);
+}
+
+void WebViewHost::logRecovery(const std::string& line) {
+  logLine("[recovery] " + line + " gen=" + std::to_string(generation_) +
+          " t=+" + std::to_string(nowMs() - bootStartMs()) + "ms");
+}
+
 void WebViewHost::close() {
   // 启动中退出：此后到达的骨架信号与超时兜底都不再显示窗口
   closed_ = true;
+  // 用户主动关闭后，任何在途的故障事件与异步回调都必须失效，且不得再重建窗口内容
+  policy_.closing = true;
+  ++generation_;
   if (fallbackArmed_ && hwnd_) {
     KillTimer(hwnd_, IDT_BOOT_SHOW_FALLBACK);
     fallbackArmed_ = false;
   }
+  if (bridge_) bridge_->detach();
   webview_.reset();
   webview3_.reset();
   if (controller_) {
@@ -488,6 +734,7 @@ void WebViewHost::close() {
     FreeLibrary(loaderDll_);
     loaderDll_ = nullptr;
   }
+  createEnvFn_ = nullptr;
   hwnd_ = nullptr;
 }
 
@@ -617,6 +864,15 @@ void WebViewHost::scheduleVerifyShots() {
     pos = semi + 1;
   }
   verifySlots_ = std::move(slots);
+  // 重建后的一轮取证另存一份（path_rN.png），避免覆盖故障前的首屏帧
+  if (policy_.rebuilds > 0) {
+    const std::wstring suffix = L"_r" + std::to_wstring(policy_.rebuilds);
+    for (auto& slot : verifySlots_) {
+      const size_t dot = slot.first.rfind(L'.');
+      if (dot == std::wstring::npos) slot.first += suffix;
+      else slot.first = slot.first.substr(0, dot) + suffix + slot.first.substr(dot);
+    }
+  }
   for (size_t i = 0; i < verifySlots_.size(); ++i) {
     SetTimer(hwnd_, IDT_VERIFY_CAPTURE + i, verifySlots_[i].second ? verifySlots_[i].second : 1, nullptr);
   }

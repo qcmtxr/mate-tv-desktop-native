@@ -347,6 +347,9 @@ globalThis.__onWebMessage = (jsonText) => {
 
 globalThis.__onNavigationCompleted = () => {
   while (loadOnceListeners.length) { const fn = loadOnceListeners.shift(); try { fn(); } catch {} }
+  // 页面重载后补发宿主已持有的运行状态：渲染层在加载期间无法接收推送，
+  // 而恢复后的页面不应依赖"下一次状态变化"才显示音乐卡片。
+  try { media.replay(); } catch (err) { console.error('[webview] media replay failed: ' + (err && err.message)); }
 };
 globalThis.__onPageLoadFailed = (code) => { console.error('[webview] page load failed ' + code); };
 globalThis.__onWindowEvent = (ev) => {

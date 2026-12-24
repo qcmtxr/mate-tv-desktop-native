@@ -40,6 +40,24 @@ function createMedia({ getWindow, safeHandle, pngEncode, helper }) {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed() && !win.webContents.isLoading()) win.webContents.send(channel, payload);
   };
   const mediaCombined = () => ({ ...mediaState, pos: Number(mediaProgress.pos) || 0, dur: Number(mediaProgress.dur) || 0 });
+  // 页面重载（含故障恢复重建后的重新导航）时，加载期间的状态变化会被 mediaSend 丢弃，
+  // 页面只能等下一条消息才恢复。导航完成后补发一份当前快照即可，不重放历史进度。
+  // 恢复策略：不自动下发播放命令，只把宿主已持有的状态推回去，避免打断外部播放器或重复播放。
+  const replay = () => {
+    const win = getWindow();
+    if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) return;
+    const send = () => {
+      if (MEDIA_MOCK) {
+        mediaSend('media-state', { ...MEDIA_MOCK });
+        mediaSend('media-progress', { pos: Number(MEDIA_MOCK.pos) || 0, dur: Number(MEDIA_MOCK.dur) || 0 });
+      } else {
+        mediaSend('media-state', mediaCombined());
+        mediaSend('media-progress', mediaProgress);
+      }
+    };
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
+    else send();
+  };
   const startMediaMock = () => {
     if (!MEDIA_MOCK || mediaMockTimer) return;
     // 模拟真实播放器：进度每秒推进 1s，只发轻量 progress 消息（不含封面）
@@ -128,7 +146,7 @@ function createMedia({ getWindow, safeHandle, pngEncode, helper }) {
     if (mediaMockTimer) { clearInterval(mediaMockTimer); mediaMockTimer = null; }
     smtc.kill();
   }
-  return { MEDIA_MOCK, smtc, start, kill, startMediaMock };
+  return { MEDIA_MOCK, smtc, start, kill, startMediaMock, replay };
 }
 
 module.exports = { createMedia };

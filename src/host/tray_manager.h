@@ -30,6 +30,9 @@ class TrayManager {
   // 弹出托盘菜单，返回选中项索引（-1 表示取消）
   int showPopup(const std::vector<TrayMenuItem>& items);
 
+  // 托盘气泡通知：用于必须让用户知道、但不该弹窗打断的场景（如恢复达到重试上限）
+  void notify(const std::wstring& title, const std::wstring& text);
+
   // 托盘点击回调：参数为 "left" / "right"
   void setClickHandler(std::function<void(const char*)> handler) { clickHandler_ = std::move(handler); }
 

@@ -4,9 +4,14 @@
 
   const pending = new Map();
   const listeners = new Map();
+  // 周期推送型通道：页面订阅可能晚于宿主推送（尤其故障恢复后重新导航），
+  // 这里缓存最后一次值，订阅时立即回放，避免音乐卡片一直空着等下一条消息。
+  const REPLAY_CHANNELS = new Set(['media-state', 'media-progress']);
+  const lastByChannel = new Map();
   let seq = 1;
 
   function deliver(channel, payload) {
+    if (REPLAY_CHANNELS.has(channel)) lastByChannel.set(channel, payload);
     const list = listeners.get(channel);
     if (!list) return;
     for (const cb of [...list]) {
@@ -18,6 +23,10 @@
     if (typeof cb !== 'function') return () => {};
     if (!listeners.has(channel)) listeners.set(channel, new Set());
     listeners.get(channel).add(cb);
+    if (REPLAY_CHANNELS.has(channel) && lastByChannel.has(channel)) {
+      const last = lastByChannel.get(channel);
+      try { cb(last); } catch (e) { console.error('[bridge] replay error', channel, e); }
+    }
     return () => {
       const s = listeners.get(channel);
       if (s) s.delete(cb);

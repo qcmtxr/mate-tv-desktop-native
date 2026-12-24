@@ -191,10 +191,15 @@ void WebViewBridge::detach() {
   webview_.reset();
   env_.reset();
   pending_.clear();
+  // 重建后新页面又处于加载态：消息必须重新排队，等导航完成再补发
+  loading_ = true;
 }
 
 void WebViewBridge::postToWeb(const std::string& jsonUtf8) {
   if (!webview_ || loading_) {
+    // 页面加载/重建期间排队，导航完成后补发。队列必须有界：播放进度每秒一条，
+    // 页面若长期加载失败会无界增长。
+    if (pending_.size() >= 256) pending_.erase(pending_.begin());
     pending_.push_back(jsonUtf8);
     return;
   }

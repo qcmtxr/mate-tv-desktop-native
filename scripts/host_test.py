@@ -35,6 +35,7 @@ def main():
     stub = os.path.join(scripts, "matetv-helper.exe")
     test = os.path.join(OUT, "helper_restart_test.exe")
     http_test = os.path.join(OUT, "http_test.exe")
+    recovery_test = os.path.join(OUT, "recovery_test.exe")
     steps = [
         [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "helper_stub.cpp"), "-o", stub, "-static"],
         [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "helper_restart_test.cpp"), OBJ,
@@ -42,11 +43,21 @@ def main():
         [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "http_test.cpp"), OBJ_SYS,
          "-o", http_test, "-static", "-lwinhttp", "-lurlmon", "-lole32", "-luuid", "-lshell32", "-lgdi32",
          "-lgdiplus", "-lshlwapi", "-lbcrypt", "-lpthread"],
+        # 故障恢复策略是纯头文件逻辑，不需要链接产品目标文件
+        [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "recovery_test.cpp"),
+         "-o", recovery_test, "-static"],
     ]
     for cmd in steps:
         r = subprocess.run(cmd, cwd=ROOT)
         if r.returncode != 0:
             sys.exit("compile failed")
+    rp = subprocess.run([recovery_test], capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=60)
+    print(rp.stdout or "", end="")
+    if rp.stderr:
+        print(rp.stderr, file=sys.stderr)
+    if rp.returncode != 0:
+        return rp.returncode
     p = subprocess.run([test, app_root], capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=120)
     print(p.stdout or "", end="")

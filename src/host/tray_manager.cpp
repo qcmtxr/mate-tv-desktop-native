@@ -58,6 +58,21 @@ void TrayManager::recreate() {
   logLine(std::string("[tray] recreated after TaskbarCreated: ") + (added_ ? "ok" : "failed"));
 }
 
+void TrayManager::notify(const std::wstring& title, const std::wstring& text) {
+  if (!hwnd_ || !added_) return;
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd_;
+  nid.uID = 1;
+  nid.uFlags = NIF_INFO;
+  nid.dwInfoFlags = NIIF_WARNING;
+  nid.uTimeout = 10000;
+  wcsncpy_s(nid.szInfoTitle, title.c_str(), _TRUNCATE);
+  wcsncpy_s(nid.szInfo, text.c_str(), _TRUNCATE);
+  const BOOL ok = Shell_NotifyIconW(NIM_MODIFY, &nid);
+  logLine(std::string("[tray] notify: ") + (ok ? "ok" : "failed"));
+}
+
 void TrayManager::destroy() {
   if (hwnd_ && added_) {
     NOTIFYICONDATAW nid{};

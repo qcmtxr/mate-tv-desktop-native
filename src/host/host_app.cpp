@@ -39,6 +39,11 @@ bool HostApp::startup(HINSTANCE inst, const std::wstring& appRootW, HostEventSin
   media_.setEventSink(sink_);
 
   webview_.setQuitHandler([this] { quitApp(); });
+  // 恢复达到重试上限：界面已经不可用，必须让用户明确知道需要重启，而不是留一个死界面
+  webview_.setRecoveryGaveUpHandler([this] {
+    tray_.notify(L"MateTV 界面已停止",
+                 L"界面进程反复异常退出，已停止自动恢复。请右键托盘图标退出后重新启动应用。");
+  });
   // 首次导航完成后铺屏 + 沉底 + 显示（对齐原版 ready-to-show 时序）
   webview_.setFirstShowHandler([this] {
     window_.fillScreen();
@@ -102,6 +107,11 @@ LRESULT HostApp::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_MT_JS_PUMP:
       if (pumpTasks_) pumpTasks_();
+      return 0;
+
+    case WM_MT_WEBVIEW_REBUILD:
+      // 浏览器进程退出后的重建：不在 COM 事件回调里做，回到消息循环执行
+      webview_.performRebuild();
       return 0;
 
     case WM_SIZE:

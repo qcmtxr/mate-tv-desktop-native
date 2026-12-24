@@ -2401,7 +2401,10 @@ $('#set-reset').addEventListener('click', (e) => {
     },
   });
 });
-window.desktop.onSettingsChanged((s) => { applySettings(s); populateSettings(s); });
+window.desktop.onSettingsChanged((s) => {
+  window.__settingsSnapshot = s;   // 供外部取证读取（同 __bootProbe），不影响渲染
+  applySettings(s); populateSettings(s);
+});
 addEventListener('wallpaper-ready', refreshThumb); // 壁纸加载/更换后同步缩略图
 addEventListener('wallpaper-ready', () => { renderWallpaperPresets(); }); // 选本地图片/恢复默认后同步内置壁纸选中态
 
@@ -2619,6 +2622,7 @@ function wallpaperDecoded(timeoutMs = 600) {
   appsData = await loadApps();
   bootMark('apps');
   const st = await window.desktop.getSettings();
+  window.__settingsSnapshot = st;   // 供外部取证读取（同 __bootProbe），不影响渲染
   bootMark('settings');
   applySettings(st);
   populateSettings(st);

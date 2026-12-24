@@ -11,7 +11,7 @@ MateTV Desktop 是一款 Windows 桌面美化应用：把整屏当作壁纸层�
 
 原版是 Electron 应用（v0.2.5，141MB 安装包 / 250MB 解包）。当前重写版是**自研 C++ 宿主 + 内嵌 QuickJS 脚本运行时 + WebView2 渲染层**，单个 exe 4.51MB，整个 `bin/` 目录 41.75MB（其中 24.3MB 是中文字体）。
 
-已跑通的实测：冷启动到窗口可交互 3.3–4.0s；MateTV.exe 自身工作集恒定 29.5MB；**整棵进程树 482–502MB**（其中 7 个 msedgewebview2 子进程占 423–444MB）；常驻 180s 内存零增长、0 异常；退出 <1s；渲染进程被强杀后画面自动恢复（像素差 0.07%）。
+已跑通的实测：冷启动到窗口可见 2.85–2.95s（同口径下原版 1.88–1.94s）；MateTV.exe 自身工作集恒定 29.5MB；**整棵进程树 482–502MB**（其中 7 个 msedgewebview2 子进程占 423–444MB）；常驻 180s 内存零增长、0 异常；退出 <1s。故障恢复已做到分级处理并实测：渲染进程强杀后页面恢复（像素差 0.13–0.21%），浏览器主进程强杀后重建控件（重建约 460ms，只重建一次），恢复后音乐卡片与播放命令、设置值都能真正回到正确状态；GPU/Utility 退出只记录不重载，正常退出不触发恢复。
 
 当前最想被外部视角检验的三件事：① 整树 490MB 内存是否可接受、有没有结构性优化空间；② 24.3MB 的字体与 41.75MB 的产物体积是否该继续压缩；③ 脚本运行时（自研 Node 兼容层）的边界划得对不对。
 
@@ -257,12 +257,52 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 关键事实：
 - 三份 HarmonyOS Sans 字体合计 24MB，`responseEnd` 在 2053–2054ms，`duration` 仅 17–18ms——**字体不是启动瓶颈**，子集化/ WOFF2 也不会让窗口更早出现。
 - 全部首屏资源（含字体、5 个 JS、样式）从开始到齐备只花约 105ms。
-- 最大两块是 **WebView2 环境创建（约 1s）** 与 **导航提交到首资源返回（约 1s）**，都不在应用代码里。
-- 渲染层的 `skeleton` 信号**恒晚于 `NavigationCompleted`**（实测晚 390–400ms）：`window load` 只比导航完成早约 10ms，而骨架要等 `app.js` 的异步启动链（getConfig → getApps → getSettings → buildHome → 壁纸解码 → 双帧）走完。因此"用骨架信号提前显示窗口"这条路不成立，已按只观测、不驱动显示实现。
+- 最大两块是 **WebView2 环境创建（约 1s）** 与 **导航提交到首资源返回（约 1s）**。
+- 归因边界（评审后收紧）：字体、普通资源下载、首屏 JS 构建已被数据排除，但"导航开始 → 文档提交 → 首个资源返回"这约 950ms **来源未完全确定**，不能笼统记作"WebView2 内部开销"。要拆开需要分别测量：WebView2 内部导航、宿主自定义资源处理（`WebResourceRequested` 本身就是宿主可介入的环节）、响应创建、线程调度。这条标注的作用是防止后续优化建立在错误归因上，不代表现在要改启动代码。
+- 渲染层的 `skeleton` 信号**恒晚于 `NavigationCompleted`**（实测晚 390–400ms）：`window load` 只比导航完成早约 10ms，而骨架要等 `app.js` 的异步启动链（getConfig → getApps → getSettings → buildHome → 壁纸解码 → 双帧）走完。因此"用骨架信号提前显示窗口"这条路不成立，已按只观测、不驱动显示实现；这一项**已结案**，不再列为待优化项。
 
 ---
 
-## 9. 测试体系与当前结果
+### 8.7 WebView2 进程故障恢复（本轮主线，已实测）
+
+**设计原则**：渲染进程退出与浏览器主进程退出不是同一类故障，不能共用一套动作。策略集中在一个无副作用的纯逻辑状态机 `src/host/recovery_policy.h`，`WebViewHost` 只做事件转发与执行。
+
+| 故障类型 | 处理 | 不做 |
+|---|---|---|
+| `RENDER_PROCESS_EXITED` / `RENDER_PROCESS_UNRESPONSIVE` | 对当前控件 `Navigate` 重载，上限 2 次 | 不重建环境 |
+| `BROWSER_PROCESS_EXITED`（`ProcessFailed`） | 标记 `browserLost`，排队一次重建 | 不对已死环境 `Navigate` |
+| 环境级 `BrowserProcessExited` | `exitKind=FAILED` 时同样排队重建；`exitKind=NORMAL` 只记录 | 不把正常关闭当崩溃 |
+| `FRAME_RENDER_PROCESS_EXITED` | 记录 kind/reason/description | 不默认刷新整页（本 SDK 无 `get_FrameInfosForFailedProcess`，无法定位具体 Frame） |
+| `UTILITY` / `GPU` / `SANDBOX_HELPER` / `PPAPI` / `UNKNOWN` | 只记录，等运行时自愈 | 不触发全局重载 |
+| 应用主动关闭 | `policy.closing` 置位 + `generation_++`，所有入口失效 | 晚到事件不得重建窗口 |
+
+**事件协调与生命周期**
+- 两个事件顺序不保证。去重靠 `beginRebuild`（`browserLost` 已置位 + `rebuildPending` 未清 + `rebuilds < 2`），乱序到达的第二个事件只记一条拒绝日志。
+- 环境事件单独到达时能独立驱动重建：用 `MATE_RECOVERY_IGNORE_PROCESSFAILED=1` 屏蔽 `ProcessFailed(BROWSER_EXITED)` 实测，`rebuildBegins=1`、重建完成、页面恢复。
+- 重建在消息循环里执行（`PostMessage(WM_MT_WEBVIEW_REBUILD)`），不在 COM 事件回调栈内销毁对象；`teardownWebView()` 先 `generation_++` 再释放，旧代次的异步回调全部被 gen 校验丢弃。
+- 重试上限按**时间窗口**计：30 分钟内最多 2 次重建（`rebuildStamps` 滑动窗口）。桌面常驻场景下"每次运行固定 N 次"会让长期运行中的偶发崩溃更快触顶，窗口滚动既能抑制崩溃循环（窗口内第 3 次就拒绝并锁存 `gaveUp`），又不至于把几小时后的偶发故障也算到同一笔账上。达上限写 `manual restart required` 日志，并只发一次托盘气泡提示（用户需要知道界面已不可用）。
+
+**实测结果（同机、同配置，`scripts/recovery_test.ps1`）**
+
+| 场景 | 结果 |
+|---|---|
+| 渲染进程强杀 | 页面恢复，`reloadRender=1`、`rebuildBegins=0`，像素差 0.21%（容差 2%） |
+| 浏览器主进程强杀 | `rebuildBegins=1 / done=1`，重建耗时约 457ms（`+5284ms → +5741ms`），窗口保持可见，像素差 0.22% |
+| 两个事件都到达（乱序天然复现） | 第一次触发重建，第二次被上限/去重拒绝，无第二次重建 |
+| 恢复过程中主动关闭 | 退出码 0，未重新唤起窗口（`rebuild skipped: closing`） |
+| 连续故障 3 次 | 窗口内第 3 次被拒（`rebuildBegins=2`），日志 `retry limit reached`，托盘提示 1 次，进程仍存活可正常退出 |
+| GPU 进程退出 | 无重建、无重载，应用继续运行 |
+| 正常退出 | 无任何恢复动作，退出码 0 |
+
+**业务状态恢复（不只看窗口回归）**
+- 媒体：渲染层页面加载期间消息会被丢弃，因此宿主在导航完成后主动补发一份当前快照（`media.replay()`），web 桥接层对 `media-state` / `media-progress` 缓存最后值并在订阅时回放，覆盖"推送早于订阅"的竞态。
+- 实测（`SMOKE_MEDIA` 假数据）：重建后 0.6s 的 DOM 快照即为 `is-active is-playing has-cover`，曲目、时长、封面、进度条、上一首/播放/下一首按钮全部到位；进度按 1Hz 正常推进（45s → 47s），**没有重复计时器或重复播放**。
+- 命令链路：恢复后发一次 `toggle`，宿主侧真实状态从 `playing` 变 `paused`（新页面读到 `is-paused`），再发一次能切回 `is-playing` —— 说明命令真的到达媒体层，且一次点击只执行一次（无重复监听），不是"只改按钮外观"。
+- **恢复策略定义**：恢复后**不自动续播、不自动发送任何播放命令**，只把宿主已持有的状态推回页面；正在播放的外部播放器不受影响，用户看到的界面与真实播放状态一致。
+- 设置：关键状态在宿主侧（`config.json`）。实测探针写入 `lyrics=false` → 宿主落盘 → 重建后新页面读到 `false` → 退出重启后仍 `false`。
+- 连续快速切换 + 故障时保存（`-Case settings-race`）：一次连发三条写入 `lyrics=0, glow=0, lyrics=1`（同一 key 两次），并在快照出现后立刻强杀浏览器进程（落在宿主 250ms 防抖窗口内）。重建后读到 `lyrics=true, glow=false`，`config.json` 与页面一致 —— 多 key 不互相覆盖、同一 key 以后写为准、故障时保存不丢失。仍未覆盖的是"两个进程同时写同一文件"这类跨进程竞争（本应用只有一个写者）。
+
+---
 
 全部脚本在 `scripts/`，用真实 QuickJS、真实兼容层、真实 WinHTTP；只有必须隔离的宿主能力打桩。
 
@@ -283,6 +323,8 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 | `activity_profile.ps1` | 静态常驻 CPU/GPU 引擎利用率（按 pid 归属） | 1.19% vs 5.18%；GPU 均 0% |
 | `boot_frames.ps1` + 宿主 `MATE_VERIFY_SHOTS` | 启动中间帧取证：全屏逐帧截图；宿主侧按 `path@ms;...` 相对导航完成抓 WebView 内容（不受遮挡影响），并附 DOM 快照 | 见 §8.6 |
 | `png_thumb.py` | 大截图等比缩小，便于人工比对（不依赖 PIL） | 工具 |
+| `host_test.py` → `recovery_test` | 故障恢复策略纯逻辑状态机（`src/host/recovery_policy.h`）：类型分级、两事件乱序去重、崩溃循环抑制、时间窗口滚动、关闭失效 | 71 条断言通过 |
+| `recovery_test.ps1` | 真实进程故障：渲染强杀 / 浏览器强杀 / 恢复中关闭 / 连续故障 / GPU 退出 / 正常退出 / 设置持久化 / 连续切换 + 故障时保存 | 8 个场景全通过，见 §8.7 |
 
 方法论原则（希望评审时按同一标准检验）：不为通过而放宽断言；测试失败先定位根因；未实际执行的验证不得声称通过。
 
@@ -310,9 +352,12 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 **中优先（已知，暂缓）**
 4. 快捷方式 `EnvironmentVariableDataBlock`（ExpString）未解析：实测 250 个开始菜单 .lnk 中 38 个拿不到目标路径；`launchTargetOf` 不走 pidl 兜底（pidl 兜底只存在于图标与启动路径）。已作为已知限制记录。
 5. 窗口未调用 `WM_SETICON`：`WM_GETICON` 返回 0，任务栏/Alt+Tab 由 Shell 回退到 exe 内嵌图标（可提取到 40×40）。若要多尺寸清晰度需嵌入 .ico 资源。
-6. **`ProcessFailed` 已有钩子，但覆盖不完整**（此前写成"无钩子"是错的，已修正）：`WebViewHost::create()` 注册了 `add_ProcessFailed`，渲染进程挂掉后 `Navigate` 重载、上限 2 次，`gui_interaction_test` 里强杀渲染进程后画面恢复、像素差 0.13%（容差 2%）。缺的是三块：① 浏览器进程退出（`kind=BROWSER_PROCESS_EXITED`）直接 return，环境已死无处重载，只能退出；② 重载后没有 UI/媒体状态重建验证（播放控制、状态更新、设置保存都未在故障后跑过）；③ 没有面向用户的失败提示与有限重试的可见状态。
+6. **`ProcessFailed` 恢复已完成分级，残余风险如下**（原"浏览器进程退出直接 return"已在 §8.7 修复）：渲染崩溃重载（上限 2 次）、浏览器进程退出重建控件（上限 2 次 + gen 代次 + 事件去重）、Frame/GPU/Utility 只记录、关闭即失效，均已实测。剩余三点：① 达上限后只有一条托盘气泡 + 日志提示，界面本体停在最后一个画面（`gaveUp` 后 WebView 已死，无法在窗口内渲染提示）；② Frame 级故障因本 SDK 无 `get_FrameInfosForFailedProcess`，只能记录，无法针对性重载单个 Frame；③ 恢复链路的重试上限与"故障—重建"次数目前按进程生命周期计，长时间常驻后多次偶发崩溃会更快触及上限（是否要按时间窗口滚动重置，待定）。
+7. **设置写入的并发时序（已补测）**：常规链路与"连续快速切换 + 故障发生在保存窗口内"都已实测通过（§8.7）。仍存在的理论窗口是"写入后、防抖落盘前进程被整体杀死"（不是浏览器进程崩溃，而是宿主自身被强杀）：此时最后一次写入会丢。要不要改成关键设置立即落盘（放弃 250ms 防抖）需要权衡写盘频率，暂未改。
+8. **首屏图标占位到真实图标的渐进替换（独立问题，未处理）**：窗口第一帧 182 个图标全为灰块占位，约 500ms 内补齐（骨架帧与稳定帧像素差 99.7%，900ms 后差 0）。已明确不作为启动可用性问题处理，也不通过延迟显示窗口掩盖；等故障恢复主线结束后再单独评估缓存/预加载/图标生成策略，届时需要独立 A/B 数据。
+9. **取证脚本的两处已知瑕疵**：① 多帧取证在"首轮第二帧"偶发不落盘（`[verify] shot 1` 有日志但后续无抓图日志），不影响产品行为，也不影响已有结论的取证（每轮至少在第一帧取到数据）。本轮顺手修掉了真正的根因之一：`IDT_VERIFY_CAPTURE + 1` 与 `IDT_BOOT_SHOW_FALLBACK` 撞同一个定时器 ID，已把取证定时器区段挪到 `0x7210`。剩余偶发原因未定位。② 测试脚本存在一类"自我维持的假通过"，已修复：重启快照这类固定文件名的断言，若上一次运行的产物未被清理，`Test-Path` 轮询会立即命中旧文件 → 脚本判定验证完成 → 立即对刚启动的新实例发 `WM_MT_QUIT`（其窗口句柄复用了上一个实例的值）→ 新实例只活约 0.8s，从不产出新快照 → 下一次运行又读到同一个旧文件。**因此此前 `settings.survives.restart` 的"通过"不可信，本轮已重测**。修复三项：每次运行前按 case 前缀清空本 case 产物；等待前先删除目标文件，并以"文件时间晚于本次启动时刻"校验新鲜度，另加 `settings.restart.snap.fresh` 断言（同时检查新实例存活）；结束进程前用 `GetWindowThreadProcessId` 核对窗口归属 pid，只对本次进程发退出。修复后 `settings`、`settings-race` 与其余 6 个 case 全部重跑通过，证据文件时间戳均落在本次运行窗口内。
 7. WinHTTP 超时不是硬上限（配置 1500ms → 实测 3.8–5.0s）：只影响歌词/更新检查的等待感，不影响退出。
-8. helper 放弃重启后不会自动"再武装"，要等用户下一次点播触发新 `start()`。
+8. helper 放弃重启后不会自动"再武装"，要等用户下一次点播触发新 `start()`。helper 健康判据的"实例代际隔离"仍无 generation 机制：旧实例迟到的首行/`#id` 响应理论上可能干扰新实例的失败计数（当前靠 3 秒稳定期与首行判定，实测三阶段（正常重启/连续失败/FLAP）均符合预期）。
 
 **低优先（明确不做）**
 9. 日志与代码风格类问题；P3 级细节。
@@ -323,9 +368,12 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 
 1. 整树 490MB 是否可以按"WebView2 基线成本"接受并写进发布说明？
 2. 字体是否做子集化/无损转 WOFF2（只影响体积，不影响启动，见 §8.6）？
-3. `ProcessFailed` 的重载时机与状态保持如何设计（浏览器进程退出这条路要不要做"退出并提示"）？
-4. 快捷方式 38/250 缺口：修 ExpString 解析，还是维持"已知限制"？
-5. 是否补安装包（NSIS/MSIX）+ 代码签名 + 静默更新，还是继续"解压即用 + 检查更新提示"？
+3. **恢复上限的口径**：已改为时间窗口（30 分钟 / 2 次，见 §8.7），窗口宽度与次数是否合适？另外达上限后是否需要一个能操作的窗口内提示（当前只有托盘气泡 + 停止恢复，窗口内容停在最后一帧）？
+4. **达上限后的产品动作**：目前是"停止自动恢复，保留窗口与托盘，等用户重启"。是否应改为"自动重启进程"或"降级为只显示壁纸层"？
+5. **设置落盘时机**：保留 250ms 防抖（写盘少，但宿主被强杀时可能丢最后一次），还是关键设置改为立即落盘？
+5. 快捷方式 38/250 缺口：修 ExpString 解析，还是维持"已知限制"？
+6. 是否补安装包（NSIS/MSIX）+ 代码签名 + 静默更新，还是继续"解压即用 + 检查更新提示"？
+7. 首屏图标灰块→真实图标的约 500ms 渐进替换：走图标预加载、本地缓存还是图标生成策略？（需要独立 A/B 数据，不并入启动优化）
 
 ---
 
@@ -346,8 +394,11 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 | 项 | 值 |
 |---|---|
 | 窗口类名 | `MateTVDesktopWnd` |
-| 宿主消息 | `WM_MT_TRAY=WM_APP+1`、`WM_MT_ACTIVATE=WM_APP+2`、`WM_MT_QUIT=WM_APP+3`、`WM_MT_JS_PUMP=WM_APP+0x20` |
+| 宿主消息 | `WM_MT_TRAY=WM_APP+1`、`WM_MT_ACTIVATE=WM_APP+2`、`WM_MT_QUIT=WM_APP+3`、`WM_MT_WEBVIEW_REBUILD=WM_APP+4`、`WM_MT_JS_PUMP=WM_APP+0x20` |
 | JS 泵定时器 | `IDT_JS_TIMER=0x7101` |
+| 取证定时器 | `IDT_VERIFY_CAPTURE=0x7210`（占用 +0..+3，必须与其它 ID 留间隔）、`IDT_VERIFY_EXIT=0x7209` |
+| 启动兜底 | `IDT_BOOT_SHOW_FALLBACK=0x7203`，`kBootShowFallbackMs=3500` |
+| 恢复上限 | 浏览器进程重建 2 次、渲染进程重载 2 次；达上限发一次托盘气泡 |
 | 热键 | `Ctrl+Alt+M`(id 1, 显示+置底)、`Ctrl+Alt+H`(id 2, 最小化/还原)，均 `MOD_NOREPEAT` |
 | 虚拟主机 | `matetv.local` |
 | 自定义协议 | `matetv-wallpaper://`、`matetv-icon://` |
@@ -370,7 +421,13 @@ pwsh -File scripts/stability_run.ps1 -Seconds 120   # 常驻 + 进程树内存
 pwsh -File scripts/crash_restart_test.ps1           # 端到端杀 helper
 python scripts/png_diff.py a.png b.png [容差]       # 像素差异
 python build/ab_test.py                  # 视觉 A/B（含自噪声基线）
+pwsh -File scripts/recovery_test.ps1 -Case browser        # 故障恢复：render/browser/browser-close/repeat/gpu/normal/settings/settings-race
+pwsh -File scripts/recovery_test.ps1 -Case browser -WithMedia -MediaCmd toggle   # 恢复后播放状态与命令链路
+pwsh -File scripts/recovery_test.ps1 -Case settings       # 设置写入→落盘→重建后读取→重启持久化
+pwsh -File scripts/recovery_test.ps1 -Case settings-race  # 连续快速切换 + 故障时保存
 ```
+
+取证相关环境变量：`MATE_VERIFY_SHOTS="a.png@600;b.png@2500"`（相对导航完成，重建后自动另存 `*_rN`）、`MATE_VERIFY_SETTING_PROBE="lyrics=0,glow=0,lyrics=1"`（逗号分隔连发多条）、`MATE_VERIFY_MEDIA_CMD=toggle`、`MATE_RECOVERY_IGNORE_PROCESSFAILED=1`（屏蔽 ProcessFailed，实测环境事件单独驱动重建）。
 
 ## 附录 C：与原版 Electron 的关系
 
