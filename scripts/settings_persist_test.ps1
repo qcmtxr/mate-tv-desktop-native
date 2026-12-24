@@ -3,7 +3,7 @@
 # 时序判据来自宿主侧探针：MATE_VERIFY_SETTING_CMD 直写设置后立刻打一行 [probe] setting applied，
 # 脚本等到这一行就 Stop-Process -Force（不 flush、不走退出流程），等价于"用户改完设置，进程当场被杀"。
 param(
-    [ValidateSet("apply", "burst", "flip", "neg", "restart", "writefail", "illegal", "all")]
+    [ValidateSet("apply", "burst", "flip", "neg", "restart", "writefail", "pending", "illegal", "all")]
     [string]$Case = "all"
 )
 $ErrorActionPreference = "Stop"
@@ -140,7 +140,7 @@ function StartApp([string]$ud, [string]$cmd, [switch]$ForceDebounce) {
 # 基线配置：关键开关都为 true，被改成 false 时差异一眼可辨
 $BASE = '{"lyrics":true,"glow":true,"showTimeWeather":true,"fullscreen":false,"glass":false,"lastPage":0,"taskbarOriginalState":1}'
 $CASES = @()
-if ($Case -eq "all") { $CASES = @("apply", "burst", "flip", "neg", "restart", "writefail", "illegal") } else { $CASES = @($Case) }
+if ($Case -eq "all") { $CASES = @("apply", "burst", "flip", "neg", "restart", "writefail", "pending", "illegal") } else { $CASES = @($Case) }
 
 foreach ($c in $CASES) {
     Write-Host ("=== case " + $c + " ===")
@@ -316,6 +316,60 @@ foreach ($c in $CASES) {
         Check "writefail.disk.unchanged" ((CfgVal $cfg "lyrics") -eq $true) ("disk.lyrics=" + (CfgVal $cfg "lyrics"))
         Write-Host ("INFO writefail frame0.toggle=" + $(if ($s0 -and $s0.toggle) { $s0.toggle.'set-lyrics' } else { "<none>" }) + " frame0.toast=" + $(if ($s0) { $s0.toast } else { "<none>" }))
         [void](QuitProcess $p)
+    }
+
+    if ($c -eq "pending") {
+        # 关键项写入失败不得吞掉已排队的高频保存任务（这是 writefail 覆盖不到的另一条路径）。
+        # 场景：lastPage 走 150ms 合批（saveConfig 排了定时器）→ 用户随即点歌词（saveNow 会 clearTimeout
+        # 那个定时器）→ 关键项这次写失败。修复前定时器没了、失败也不重排，退出时 flush 又只看定时器，
+        # lastPage 永远不会落盘。修复后：失败时把被取消的合批任务重新排队（日志可见第二次 debounced 写），
+        # 且退出前的 flush 按 dirty 兜底。
+        $ud = Join-Path $OUT "ud-pending"
+        SeedCfg $ud $BASE
+        $off = LogSize
+        # 两条探针同一毫秒执行（按注册顺序：lastPage 先排合批，lyrics 后走立即写），必然落在 150ms 窗口内
+        $p = StartApp $ud "lastPage=3@7000;lyrics=0@7000"
+        $h = WaitWindow 25000
+        $cfgPath = Join-Path $ud "config.json"
+        Set-ItemProperty -LiteralPath $cfgPath -Name IsReadOnly -Value $true
+        Check "pending.config.readonly" ((Get-Item -LiteralPath $cfgPath).IsReadOnly -eq $true) ("readonly=" + (Get-Item -LiteralPath $cfgPath).IsReadOnly)
+        # 前提：lastPage 走的是合批路径（不是立即写），否则本用例测不到定时器被取消的场景
+        $lp = WaitLogN $off "\[probe\] setting applied key=lastPage mode=deferred" 1 40000
+        Check "pending.lastpage.queued" ($null -ne $lp) ("line=" + $lp)
+        # 关键项这次写必须真的失败
+        $crit = WaitLogN $off "\[config\] save failed .*reason=setting:lyrics" 1 40000
+        Check "pending.critical.failed" ($null -ne $crit) ("line=" + $crit)
+        # 被 clearTimeout 掉的合批任务必须重新排队。不能直接匹配"任意一条 debounced 失败"：
+        # 启动阶段自身的 saveConfig 也会写一次盘，那时文件已只读，会先产生一条无关的 debounced 失败
+        # （实测出现过：48.520 早于探针 51.895，会把这条断言变成假通过）。
+        # 判据必须是"出现在关键项失败之后"。
+        Start-Sleep -Milliseconds 400
+        $runText = LogSince $off
+        $lines = @($runText -split "`r?`n")
+        $critIdx = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match "\[config\] save failed .*reason=setting:lyrics") { $critIdx = $i }
+        }
+        $after = @()
+        if ($critIdx -ge 0) {
+            for ($j = $critIdx + 1; $j -lt $lines.Count; $j++) {
+                if ($lines[$j] -match "\[config\] save failed .*reason=debounced") { $after += $lines[$j] }
+            }
+        }
+        Check "pending.requeued" ($after.Count -ge 1) ("debounced.after.critical=" + $after.Count + " " + $(if ($after.Count) { $after[0] } else { "<none>" }))
+        $cfgMid = ReadCfg $ud
+        Check "pending.disk.still.old" ((CfgVal $cfgMid "lastPage") -eq 0) ("disk.lastPage=" + (CfgVal $cfgMid "lastPage") + " (仍在失败期，内存值不该已落盘)")
+        # 恢复可写后正常退出：退出前 flush 必须把内存里的 lastPage 写回磁盘
+        Set-ItemProperty -LiteralPath $cfgPath -Name IsReadOnly -Value $false
+        $q = QuitProcess $p
+        Check "pending.exit" $q ("exitCode=" + $(if ($q) { $p.ExitCode } else { "alive" }))
+        $cfg = ReadCfg $ud
+        Check "pending.lastpage.after.flush" ((CfgVal $cfg "lastPage") -eq 3) ("disk.lastPage=" + (CfgVal $cfg "lastPage"))
+        Check "pending.lyrics.rolledback" ((CfgVal $cfg "lyrics") -eq $true) ("disk.lyrics=" + (CfgVal $cfg "lyrics"))
+        Check "pending.no.tmp" (-not (TmpLeft $ud)) ("tmp=" + (TmpLeft $ud))
+        $runText = LogSince $off
+        $okFlush = @(($runText -split "`r?`n") | Where-Object { $_ -match "\[config\] save ok .*reason=flush" })
+        Check "pending.flush.wrote" ($okFlush.Count -ge 1) ("save.ok.flush.lines=" + $okFlush.Count + " hwnd=" + $h)
     }
 
     if ($c -eq "illegal") {

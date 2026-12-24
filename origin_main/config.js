@@ -151,10 +151,16 @@ function createConfig(app, env = process.env) {
   //    要么是旧的完整文件，要么是新的完整文件。
   // 2) 关键开关（用户手动点的低频布尔）走 saveNow：同步写完才返回，不等防抖 —— 改完立刻强杀也不丢。
   // 3) 高频项（翻页/使用记录/列表/布局）走 saveConfig：SAVE_DEBOUNCE_MS 合批，避免翻页时连续写盘。
+  // 4) 是否还有未落盘变更看 dirty，不看定时器是否存在：关键项写失败会把被取消的合批任务重新排队，
+  //    退出前的 flush 也按 dirty 兜底，避免"定时器没了就当没有待写数据"。
   // 串行化：QuickJS 单线程 + 同步文件 API，任意时刻只有一次写在执行；每次写都重新序列化 live config，
   // 后写的一定不旧于先写，不存在"旧快照覆盖新快照"。
   const tmpPath = configPath + '.tmp';
   let saveTimer = null;
+  // dirty = 内存里有尚未确认落盘的变更。不能只看 saveTimer 判断有没有待写数据：
+  // saveNow 会先 clearTimeout 再同步写，若这次写失败，定时器已经没了，但内存里其他变更
+  // （例如刚翻过的 lastPage）还在，必须靠 dirty 记住，交给下一次写入或退出前的 flush。
+  let dirty = false;
   let writeSeq = 0;
   let lastSave = { ok: true, error: '', seq: 0, reason: 'init' };
   // 写失败必须留痕：console.error 由宿主桥接成 native-host.log 的 [js:error] 行。
@@ -168,15 +174,17 @@ function createConfig(app, env = process.env) {
     const seq = ++writeSeq;
     let text;
     try { text = JSON.stringify(config, null, 2); }
-    catch (e) { markSaveFailed(reason, 'serialize', e); return false; }
+    catch (e) { dirty = true; markSaveFailed(reason, 'serialize', e); return false; }
     try {
       fs.writeFileSync(tmpPath, text);
       fs.renameSync(tmpPath, configPath); // 覆盖已有文件：REPLACE_EXISTING
     } catch (e) {
       try { fs.rmSync(tmpPath); } catch { /* 临时文件清理失败不改变本次判定 */ }
+      dirty = true;
       markSaveFailed(reason, 'write', e);
       return false;
     }
+    dirty = false;
     lastSave = { ok: true, error: '', seq, reason };
     console.log('[config] save ok seq=' + seq + ' reason=' + reason);
     return true;
@@ -185,17 +193,25 @@ function createConfig(app, env = process.env) {
   try { if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath); } catch { /* 清理失败不影响启动 */ }
   const writeConfigNow = (reason) => writeAtomic(reason || 'direct');
   function saveConfig() { // 高频项：合批；调用方可继续传 config 作占位实参，函数不再声明形参
+    dirty = true;
     if (saveTimer) return;
     saveTimer = setTimeout(() => { saveTimer = null; writeAtomic('debounced'); }, SAVE_DEBOUNCE_MS);
   }
-  // 关键项：立即同步落盘，返回是否真的写到了磁盘上
+  // 关键项：立即同步落盘，返回是否真的写到了磁盘上。
+  // 这次写会 clearTimeout 掉还在排队的合批任务；若它失败了，那个任务必须重新排队，
+  // 否则一次关键项写入失败会连带丢掉另一项变更（例如刚翻过的 lastPage）的唯一落盘机会。
   function saveNow(reason) {
+    const hadPending = !!saveTimer;
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    return writeAtomic(reason || 'sync');
+    const ok = writeAtomic(reason || 'sync');
+    if (!ok && hadPending) saveConfig();
+    return ok;
   }
+  // 退出/清理前的最后一次落盘：判据是 dirty 而不是 saveTimer。
+  // 只看定时器的话，"合批任务已被 saveNow 取消、且那次写失败了"会直接 return true 把变更丢掉。
   function flush() {
-    if (!saveTimer) return lastSave.ok;
-    clearTimeout(saveTimer); saveTimer = null;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (!dirty) return lastSave.ok;
     return writeAtomic('flush');
   }
   return {
