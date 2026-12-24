@@ -241,6 +241,23 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
       probeJs += L"try { window.desktop.mediaCommand(\"" + utf8ToWide(mediaCmd) + L"\"); } catch (e) {}\n        ";
     }
 
+    // UI 级探针（仅测试用）：MATE_VERIFY_UI_TOGGLE=lyrics → 在本帧快照脚本里真实点击该开关。
+    // 只对 dom0 执行一次，回滚结果由后续帧（dom1）读取：用来验证"保存失败时界面不能假装成功"。
+    const std::string uiToggle = envStr("MATE_VERIFY_UI_TOGGLE");
+    if (!uiToggle.empty() && out_.find(L"dom0") != std::wstring::npos) {
+      const wchar_t* el = nullptr;
+      if (uiToggle == "lyrics") el = L"#set-lyrics";
+      else if (uiToggle == "glow") el = L"#set-glow";
+      else if (uiToggle == "glass") el = L"#set-glass";
+      else if (uiToggle == "showTimeWeather") el = L"#set-show-weather";
+      else if (uiToggle == "fullscreen") el = L"#set-fullscreen";
+      if (el) {
+        probeJs += std::wstring(L"try { const el = document.querySelector(\"") + el +
+                   L"\"); if (el) el.click(); } catch (e) {}\n        ";
+        logLine("[verify] ui toggle scheduled: " + uiToggle);
+      }
+    }
+
     const std::wstring script = std::wstring(LR"JS((function() {
       try {
         const imgs = Array.from(document.querySelectorAll('img'));
@@ -261,6 +278,21 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
           bodyBg: getComputedStyle(document.body).backgroundColor,
           firstCardRect: homeRow && homeRow.children[0] ? homeRow.children[0].getBoundingClientRect().toJSON() : null,
           settings: cfg,
+          // 落盘失败闭环验收：开关控件的实际勾选态 + 提示条文本。
+          // 只看 settings 无法区分"宿主回滚了内存值"与"界面仍显示新值"。
+          toggle: (function() {
+            const ids = ['set-lyrics', 'set-glow', 'set-glass', 'set-show-weather', 'set-fullscreen'];
+            const o = {};
+            for (const id of ids) {
+              const n = document.getElementById(id);
+              if (n) o[id] = !!n.checked;
+            }
+            return o;
+          })(),
+          toast: (function() {
+            const n = document.getElementById('toast');
+            return n ? (n.textContent || '').trim() : '';
+          })(),
           // 故障恢复验收：音乐卡片是否真的拿回状态（不是只看窗口是否重新出现）
           music: (function() {
             const card = document.getElementById('home-music');

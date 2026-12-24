@@ -114,9 +114,14 @@ const CRITICAL_SETTINGS = new Set(['glass', 'glow', 'lyrics', 'showTimeWeather',
 // 仅测试用：置 1 时把关键开关退回旧的纯防抖路径，用来证明落盘时序测试确实能抓到丢失窗口
 const FORCE_DEBOUNCE = N.getEnv('MATE_VERIFY_FORCE_DEBOUNCE') === '1';
 let lastPersist = { critical: false, ok: true };
-function persistSetting(key) {
-  if (CRITICAL_SETTINGS.has(key) && !FORCE_DEBOUNCE) lastPersist = { critical: true, ok: configStore.saveNow('setting:' + key) };
-  else { saveConfig(config); lastPersist = { critical: false, ok: true }; }
+function persistSetting(key, prev) {
+  if (CRITICAL_SETTINGS.has(key) && !FORCE_DEBOUNCE) {
+    const ok = configStore.saveNow('setting:' + key);
+    // 写失败：把内存值退回磁盘上仍然有效的旧值。否则内存是新值、磁盘是旧值，
+    // 界面显示"已切换"而重启后弹回，等于给了虚假的成功反馈。
+    if (!ok) { if (prev === undefined) delete config[key]; else config[key] = prev; }
+    lastPersist = { critical: true, ok };
+  } else { saveConfig(config); lastPersist = { critical: false, ok: true }; }
   return lastPersist.ok;
 }
 
@@ -124,23 +129,33 @@ function setSetting(key, val) {
   if (SETTING_BOOL.has(key)) {
     if (typeof val !== 'boolean') return currentSettings();
     if (key === 'autostart') { app.setLoginItemSettings({ openAtLogin: val }); lastPersist = { critical: false, ok: true }; }
-    else if (key === 'fullscreen') { config.fullscreen = val; delete config.hideTaskbar; persistSetting(key); applyFullscreen(); }
-    else { config[key] = val; persistSetting(key); }
+    else if (key === 'fullscreen') {
+      const prev = config.fullscreen;
+      config.fullscreen = val; delete config.hideTaskbar;
+      persistSetting(key, prev);
+      applyFullscreen(); // 失败已把 config.fullscreen 回滚，这里按旧值把窗口恢复原状
+    } else {
+      const prev = config[key];
+      config[key] = val; persistSetting(key, prev);
+    }
   } else if (SETTING_INT.has(key)) {
     const n = clampInt(val, 0, 1024);
     if (n === null) return currentSettings();
+    const prev = config[key];
     config[key] = n;
-    persistSetting(key);
+    persistSetting(key, prev);
   } else if (SETTING_LIST.has(key)) {
     const list = validPathList(val);
     if (list === undefined) return currentSettings();
+    const prev = config[key];
     config[key] = list;
-    persistSetting(key);
+    persistSetting(key, prev);
   } else if (key === 'homeLayout') {
     const layout = sanitizeHomeLayout(val);
     if (layout === null) return currentSettings();
+    const prev = config.homeLayout;
     config.homeLayout = layout;
-    persistSetting(key);
+    persistSetting(key, prev);
   } else {
     return currentSettings();
   }
@@ -449,11 +464,20 @@ globalThis.__startHostApp = () => {
   // 每次写完打 [probe] setting applied，测试脚本据此在生效瞬间杀进程，验证落盘时序。
   const probeCmd = N.getEnv('MATE_VERIFY_SETTING_CMD') || '';
   if (probeCmd) {
-    // 按 key 的真实类型解析：布尔项必须给 boolean，否则 setSetting 的类型校验会直接丢弃这次写入
+    // 按 key 的真实类型解析；非法输入必须拒绝并报错，不能静默当作 false/0
+    // （"lyrics=abc" 被当成关闭歌词，会让探针得出与实际不符的结论）
     const parseVal = (key, raw) => {
-      if (SETTING_BOOL.has(key)) return raw === '1' || raw === 'true';
-      if (SETTING_INT.has(key)) return /^-?\d+$/.test(raw) ? parseInt(raw, 10) : NaN;
-      return raw;
+      if (SETTING_BOOL.has(key)) {
+        if (raw === '1' || raw === 'true') return { ok: true, v: true };
+        if (raw === '0' || raw === 'false') return { ok: true, v: false };
+        return { ok: false, err: 'expect bool (0|1|true|false), got "' + raw + '"' };
+      }
+      if (SETTING_INT.has(key)) {
+        return /^-?\d+$/.test(raw)
+          ? { ok: true, v: parseInt(raw, 10) }
+          : { ok: false, err: 'expect integer, got "' + raw + '"' };
+      }
+      return { ok: true, v: raw };
     };
     for (const part of probeCmd.split(';')) {
       const seg = part.trim();
@@ -464,10 +488,14 @@ globalThis.__startHostApp = () => {
       const eq = body.indexOf('=');
       if (eq <= 0) continue;
       const k = body.slice(0, eq);
-      const v = parseVal(k, body.slice(eq + 1));
+      const parsed = parseVal(k, body.slice(eq + 1));
       const run = () => {
+        if (!parsed.ok) {
+          console.error('[probe] setting rejected key=' + k + ' reason=' + parsed.err);
+          return;
+        }
         try {
-          const s = setSetting(k, v);
+          const s = setSetting(k, parsed.v);
           const mode = (CRITICAL_SETTINGS.has(k) && !FORCE_DEBOUNCE) ? 'now' : 'deferred';
           console.log('[probe] setting applied key=' + k + ' mode=' + mode + ' wrote=' + (s && s.saved === false ? 0 : 1));
         } catch (e) { console.error('[probe] setting cmd failed ' + k + ': ' + (e && e.message)); }

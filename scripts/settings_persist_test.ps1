@@ -1,9 +1,9 @@
-# 关键开关落盘时序测试：证明"改完立刻强杀"不丢值、连续切换不互相覆盖、负向对照能抓到旧的纯防抖窗口。
+# 关键开关落盘时序与失败反馈测试
 # 必须用 pwsh 7 运行：pwsh -File scripts/settings_persist_test.ps1 -Case all
 # 时序判据来自宿主侧探针：MATE_VERIFY_SETTING_CMD 直写设置后立刻打一行 [probe] setting applied，
 # 脚本等到这一行就 Stop-Process -Force（不 flush、不走退出流程），等价于"用户改完设置，进程当场被杀"。
 param(
-    [ValidateSet("apply", "burst", "flip", "neg", "restart", "all")]
+    [ValidateSet("apply", "burst", "flip", "neg", "restart", "writefail", "illegal", "all")]
     [string]$Case = "all"
 )
 $ErrorActionPreference = "Stop"
@@ -111,6 +111,15 @@ function CfgVal($cfg, [string]$key) {
     if ($null -eq $p) { return "<missing>" }
     return $p.Value
 }
+# DOM 快照（ExecuteScript 返回的是双重编码字符串）
+function ReadSnap([string]$path) {
+    if (-not (Test-Path $path)) { return $null }
+    try {
+        $j = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($j -is [string]) { $j = $j | ConvertFrom-Json }
+        return $j
+    } catch { return $null }
+}
 function SeedCfg([string]$ud, [string]$json) {
     if (Test-Path $ud) { Remove-Item -Recurse -Force $ud }
     New-Item -ItemType Directory -Force -Path $ud | Out-Null
@@ -131,7 +140,7 @@ function StartApp([string]$ud, [string]$cmd, [switch]$ForceDebounce) {
 # 基线配置：关键开关都为 true，被改成 false 时差异一眼可辨
 $BASE = '{"lyrics":true,"glow":true,"showTimeWeather":true,"fullscreen":false,"glass":false,"lastPage":0,"taskbarOriginalState":1}'
 $CASES = @()
-if ($Case -eq "all") { $CASES = @("apply", "burst", "flip", "neg", "restart") } else { $CASES = @($Case) }
+if ($Case -eq "all") { $CASES = @("apply", "burst", "flip", "neg", "restart", "writefail", "illegal") } else { $CASES = @($Case) }
 
 foreach ($c in $CASES) {
     Write-Host ("=== case " + $c + " ===")
@@ -248,11 +257,7 @@ foreach ($c in $CASES) {
             if ($p2.HasExited) { break }
             Start-Sleep -Milliseconds 200
         }
-        $snap = $null
-        if (Test-Path $json2) {
-            $snap = Get-Content $json2 -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($snap -is [string]) { $snap = $snap | ConvertFrom-Json }
-        }
+        $snap = ReadSnap $json2
         Check "restart.window" ($h2 -ne [IntPtr]::Zero) ("hwnd=" + $h2)
         Check "restart.snap.fresh" ($null -ne $snap) ("exists=" + (Test-Path $json2) + " alive=" + (-not $p2.HasExited))
         Check "restart.page.readback" ($null -ne $snap -and $null -ne $snap.settings -and $snap.settings.lyrics -eq $false) (
@@ -260,6 +265,80 @@ foreach ($c in $CASES) {
         $q2 = QuitProcess $p2
         Check "restart.second.exits" $q2 ("exitCode=" + $(if ($q2) { $p2.ExitCode } else { "alive" }))
         Remove-Item Env:MATE_VERIFY_SHOTS -ErrorAction SilentlyContinue
+    }
+
+    if ($c -eq "writefail") {
+        # 真实写入失败下的闭环：把 config.json 设成只读 → MoveFileExW(REPLACE_EXISTING) 替换必失败。
+        # 选这个注入点而不是占用 tmp 路径：tmp 占用会在第一次失败后被 writeAtomic 的清理删掉，
+        # 只能失败一次；只读目标是持续失败，且更接近"权限/占用"这类真实故障。
+        # UI 探针在 dom0 帧真实点击 #set-lyrics（true → false），dom1 帧读回滚后的状态。
+        $ud = Join-Path $OUT "ud-writefail"
+        SeedCfg $ud $BASE
+        Get-ChildItem -Path $OUT -Filter "writefail-dom*" -ErrorAction SilentlyContinue | Remove-Item -Force
+        $shot0 = Join-Path $OUT "writefail-dom0.png"
+        $shot1 = Join-Path $OUT "writefail-dom1.png"
+        # 时间线：窗口约 3.3s 出现 → 脚本立刻把 config.json 置只读 → 导航完成后 6s 才点击开关。
+        $env:MATE_VERIFY_SHOTS = $shot0 + "@6000;" + $shot1 + "@7500"
+        $env:MATE_VERIFY_UI_TOGGLE = "lyrics"
+        $off = LogSize
+        $p = StartApp $ud ""
+        $h = WaitWindow 25000
+        $cfgPath = Join-Path $ud "config.json"
+        Set-ItemProperty -LiteralPath $cfgPath -Name IsReadOnly -Value $true
+        $ro = (Get-Item -LiteralPath $cfgPath).IsReadOnly
+        Check "writefail.config.readonly" ($ro -eq $true) ("readonly=" + $ro)
+        $json1 = $shot1 + ".json"
+        $deadline = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $deadline) {
+            if (Test-Path $json1) { break }
+            if ($p.HasExited) { break }
+            Start-Sleep -Milliseconds 200
+        }
+        $s0 = ReadSnap ($shot0 + ".json")
+        $s1 = ReadSnap $json1
+        Remove-Item Env:MATE_VERIFY_UI_TOGGLE -ErrorAction SilentlyContinue
+        Remove-Item Env:MATE_VERIFY_SHOTS -ErrorAction SilentlyContinue
+        $runText = LogSince $off
+        $failedLines = @(($runText -split "`r?`n") | Where-Object { $_ -match "\[config\] save failed" })
+        Check "writefail.log.records.failure" ($failedLines.Count -ge 1) ("lines=" + $failedLines.Count + " first=" + $(if ($failedLines.Count) { $failedLines[0] } else { "<none>" }))
+        Check "writefail.frame2.exists" ($null -ne $s1) ("exists=" + (Test-Path $json1) + " hwnd=" + $h)
+        # 宿主内存必须回滚：页面读到的 settings.lyrics 仍是 true
+        Check "writefail.host.settings.rolledback" ($null -ne $s1 -and $null -ne $s1.settings -and $s1.settings.lyrics -eq $true) (
+            "dom.settings.lyrics=" + $(if ($s1 -and $s1.settings) { $s1.settings.lyrics } else { "<no snap>" }))
+        # 控件必须弹回：否则用户会以为已经关掉了歌词
+        $tg = $null
+        if ($null -ne $s1 -and $null -ne $s1.toggle) { $tg = $s1.toggle.'set-lyrics' }
+        Check "writefail.ui.rolledback" ($tg -eq $true) ("checkbox.checked=" + $tg)
+        # 必须有可见提示，不能静默
+        Check "writefail.toast.visible" ($null -ne $s1 -and $s1.toast -match "未保存") ("toast=" + $(if ($s1) { $s1.toast } else { "<no snap>" }))
+        # 磁盘必须仍是旧值（失败没有产生半截或新值）
+        $cfg = ReadCfg $ud
+        Check "writefail.disk.unchanged" ((CfgVal $cfg "lyrics") -eq $true) ("disk.lyrics=" + (CfgVal $cfg "lyrics"))
+        Write-Host ("INFO writefail frame0.toggle=" + $(if ($s0 -and $s0.toggle) { $s0.toggle.'set-lyrics' } else { "<none>" }) + " frame0.toast=" + $(if ($s0) { $s0.toast } else { "<none>" }))
+        [void](QuitProcess $p)
+    }
+
+    if ($c -eq "illegal") {
+        # 探针非法入参必须被拒绝并报错，不能静默当成 false/0 写进配置
+        $ud = Join-Path $OUT "ud-illegal"
+        SeedCfg $ud $BASE
+        $off = LogSize
+        $p = StartApp $ud "lyrics=abc;lastPage=xyz;glow=0@2600"
+        [void](WaitWindow 25000)
+        $rej = WaitLogN $off "\[probe\] setting rejected" 2 30000
+        $applied = WaitLogN $off "\[probe\] setting applied key=glow " 1 30000
+        KillHard $p
+        $txt = LogSince $off
+        $rejLines = @(($txt -split "`r?`n") | Where-Object { $_ -match "\[probe\] setting rejected" })
+        Check "illegal.rejected.twice" ($rejLines.Count -ge 2) ("rejected=" + $rejLines.Count + " last=" + $rej)
+        # 被拒绝的项不应该产生任何写盘记录（否则说明它只是"解析成了别的值"）
+        $lyricsWrites = @(($txt -split "`r?`n") | Where-Object { $_ -match "\[config\] save ok .*reason=setting:lyrics" })
+        Check "illegal.no.lyrics.write" ($lyricsWrites.Count -eq 0) ("save.ok.lines=" + $lyricsWrites.Count)
+        $cfg = ReadCfg $ud
+        Check "illegal.lyrics.unchanged" ((CfgVal $cfg "lyrics") -eq $true) ("disk.lyrics=" + (CfgVal $cfg "lyrics"))
+        Check "illegal.lastpage.unchanged" ((CfgVal $cfg "lastPage") -eq 0) ("disk.lastPage=" + (CfgVal $cfg "lastPage"))
+        Check "illegal.valid.write.still.works" ((CfgVal $cfg "glow") -eq $false) ("disk.glow=" + (CfgVal $cfg "glow") + " probe=" + $applied)
+        foreach ($l in $rejLines) { Write-Host ("INFO illegal " + $l) }
     }
 }
 
@@ -273,6 +352,7 @@ Remove-Item Env:SMOKE_USERDATA -ErrorAction SilentlyContinue
 Remove-Item Env:MATE_VERIFY_SETTING_CMD -ErrorAction SilentlyContinue
 Remove-Item Env:MATE_VERIFY_FORCE_DEBOUNCE -ErrorAction SilentlyContinue
 Remove-Item Env:MATE_VERIFY_SHOTS -ErrorAction SilentlyContinue
+Remove-Item Env:MATE_VERIFY_UI_TOGGLE -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 [void][S]::RedrawWindow([IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, 0x0185)
 

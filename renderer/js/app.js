@@ -2352,12 +2352,36 @@ function refreshThumb() {
     thumb.src = d.url; // matetv-wallpaper:// 流式 URL，与壁纸层同一来源
   }
 }
-$('#set-glass').addEventListener('change', (e) => window.desktop.setSetting('glass', e.target.checked));
-$('#set-glow').addEventListener('change', (e) => window.desktop.setSetting('glow', e.target.checked));
-$('#set-autostart').addEventListener('change', (e) => window.desktop.setSetting('autostart', e.target.checked));
-$('#set-fullscreen').addEventListener('change', (e) => window.desktop.setSetting('fullscreen', e.target.checked));
-$('#set-lyrics').addEventListener('change', (e) => window.desktop.setSetting('lyrics', e.target.checked));
-$('#set-show-weather').addEventListener('change', (e) => window.desktop.setSetting('showTimeWeather', e.target.checked));
+// 关键开关：宿主落盘失败时返回 saved:false。不能只把开关停在新状态——
+// 那等于告诉用户"已保存"，重启后会弹回。这里按宿主回的权威值回滚并明确提示。
+function setToggle(key, el) {
+  const want = el.checked;
+  const settle = (s) => {
+    if (!s || s.saved !== false) return;
+    const truth = s[key];
+    if (typeof truth === 'boolean') el.checked = truth;
+    // 界面只给可读结论，具体原因（stage + 系统错误）进日志，避免把 EACCES 这类字符串甩给用户
+    toast('设置未保存，请重试');
+    console.error('[settings] save failed key=' + key + ' err=' + (s.saveError || ''));
+  };
+  try {
+    window.desktop.setSetting(key, want).then(settle).catch((e) => {
+      el.checked = !want;
+      toast('设置未保存，请重试');
+      console.error('[settings] setSetting rejected key=' + key + ': ' + (e && e.message));
+    });
+  } catch (e) {
+    el.checked = !want;
+    toast('设置未保存，请重试');
+    console.error('[settings] setSetting threw key=' + key + ': ' + (e && e.message));
+  }
+}
+$('#set-glass').addEventListener('change', (e) => setToggle('glass', e.target));
+$('#set-glow').addEventListener('change', (e) => setToggle('glow', e.target));
+$('#set-autostart').addEventListener('change', (e) => setToggle('autostart', e.target));
+$('#set-fullscreen').addEventListener('change', (e) => setToggle('fullscreen', e.target));
+$('#set-lyrics').addEventListener('change', (e) => setToggle('lyrics', e.target));
+$('#set-show-weather').addEventListener('change', (e) => setToggle('showTimeWeather', e.target));
 $('#set-quit').addEventListener('click', () => window.desktop.quit());
 $('#set-check-update').addEventListener('click', async (e) => {
   const btn = $('#set-check-update');
