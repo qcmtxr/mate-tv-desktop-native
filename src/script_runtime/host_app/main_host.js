@@ -459,6 +459,12 @@ globalThis.__onShutdown = () => cleanupOnce();
 
 // ---------- 启动 ----------
 globalThis.__startHostApp = () => {
+  // 同步段耗时（相对本函数起点）。这段代码在 runMessageLoop 之前同步执行，
+  // 耗时越长，WebView2 的 env/controller 就绪回调就被派发得越晚——是启动盲区的主嫌疑。
+  // 用 host_ 前缀与宿主侧 [boot] 行区分：这里的数字是"相对本段起点"，不是相对进程入口。
+  const hostT0 = Date.now();
+  const lap = (name) => console.log('[boot] host_' + name + ' +' + (Date.now() - hostT0) + 'ms');
+  lap('begin');
   // 测试探针：宿主侧定点写设置（不经渲染层），用来判定"设置已生效、但落盘是否已经完成"。
   // 格式 "key=val@ms;key=val@ms"，@ms 相对启动；不带 @ms 立即写。
   // 每次写完打 [probe] setting applied，测试脚本据此在生效瞬间杀进程，验证落盘时序。
@@ -503,12 +509,19 @@ globalThis.__startHostApp = () => {
       if (delay > 0) setTimeout(run, delay); else run();
     }
   }
+  lap('probe_done');
   installPresetWallpapers();
+  lap('presets_done');
   if (process.env.SMOKE_TEST && process.env.SMOKE_KEEP_GLASS !== '1') config.glass = false;
   if (process.env.SMOKE_TEST) config.fullscreen = false;
   if (fullscreenOn()) setTaskbarAutoHide(true);
+  lap('taskbar_done');
   applyFullscreen();
-  apps.extractIcons(apps.scanApps()).then(() => {
+  lap('fullscreen_done');
+  // scanApps 是同步的：全量枚举开始菜单快捷方式 + 3 个 Uninstall 注册表根，期间消息循环停摆
+  const scanned = apps.scanApps();
+  lap('scan_apps_done');
+  apps.extractIcons(scanned).then(() => {
     console.log('[host] icon extraction finished');
   }).catch((e) => {
     console.error('[icons] extract crashed:', e && e.message);
@@ -516,5 +529,6 @@ globalThis.__startHostApp = () => {
   });
   system.bindWindow(win);
   media.start();
+  lap('end');
   console.log('[host] MateTV C++20 host started; apps ready');
 };

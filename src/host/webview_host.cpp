@@ -384,6 +384,20 @@ class NavCompleted : public HandlerBase<ICoreWebView2NavigationCompletedEventHan
   uint64_t gen_;
 };
 
+const GUID IID_NavStartingH = IID_ICoreWebView2NavigationStartingEventHandler;
+class NavStarting : public HandlerBase<ICoreWebView2NavigationStartingEventHandler, &IID_NavStartingH> {
+ public:
+  NavStarting(WebViewHost* owner, uint64_t gen) : owner_(owner), gen_(gen) {}
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*) override {
+    owner_->onNavStartingEvent(gen_);
+    return S_OK;
+  }
+
+ private:
+  WebViewHost* owner_;
+  uint64_t gen_;
+};
+
 const GUID IID_ProcFailedH = IID_ICoreWebView2ProcessFailedEventHandler;
 class ProcFailed : public HandlerBase<ICoreWebView2ProcessFailedEventHandler, &IID_ProcFailedH> {
  public:
@@ -513,6 +527,8 @@ void WebViewHost::onEnvironmentReady(HRESULT hr, ICoreWebView2Environment* env, 
     logRecovery("environment creation failed during recovery");
     return;
   }
+  // 环境（browser process）就绪：是 webview_create → navigate 之间的一段外部等待
+  markBoot("env_ready");
   env_.reset(env);
 
   // 环境级 BrowserProcessExited：崩溃与正常关闭都会来，是否恢复由 closing 标记决定。
@@ -543,6 +559,7 @@ void WebViewHost::onControllerReady(HRESULT hr, ICoreWebView2Controller* created
     logRecovery("controller creation failed");
     return;
   }
+  markBoot("controller_ready");
   controller_.reset(created);
 
   Ptr<ICoreWebView2> wv;
@@ -589,10 +606,13 @@ void WebViewHost::onControllerReady(HRESULT hr, ICoreWebView2Controller* created
 }
 
 void WebViewHost::attachHandlersAndNavigate(uint64_t gen) {
+  // 控件已配置完（虚拟主机映射 + settings + bounds），只剩订阅与 Navigate
+  markBoot("view_ready");
   // Bridge 重新挂到新控件上：旧控件的消息通道随旧 WebView 一起释放
   if (bridge_) bridge_->attach(webview_.get(), env_.get());
 
   EventRegistrationToken tok{};
+  webview_->add_NavigationStarting(new NavStarting(this, gen), &tok);
   webview_->add_NavigationCompleted(new NavCompleted(this, gen), &tok);
   webview_->add_ProcessFailed(new ProcFailed(this, gen), &tok);
 
@@ -832,6 +852,12 @@ void WebViewHost::updateBounds() {
     rc.bottom = mi.rcMonitor.bottom - mi.rcMonitor.top;
   }
   controller_->put_Bounds(rc);
+}
+
+void WebViewHost::onNavStartingEvent(uint64_t gen) {
+  if (gen != generation_ || closed_) return;
+  // Navigate 被 WebView2 受理的时刻：nav_starting − navigate 是受理排队，nav_done − nav_starting 是文档加载
+  markBoot("nav_starting");
 }
 
 void WebViewHost::onNavigationCompleted(bool success, int webErrorStatus) {

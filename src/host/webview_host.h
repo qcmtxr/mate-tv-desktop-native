@@ -70,6 +70,8 @@ class WebViewHost {
   void onProcessFailedEvent(int kind, int reason, long exitCode, const std::string& desc, uint64_t gen);
   void onBrowserProcessExitedEvent(int exitKind, uint64_t gen);
   void onNavCompletedEvent(bool ok, int status, uint64_t gen);
+  // 导航真正被 WebView2 受理的时刻：用于把 navigate → nav_done 之间的等待拆开
+  void onNavStartingEvent(uint64_t gen);
   // 在消息循环里执行真正的重建（由 WM_MT_WEBVIEW_REBUILD 触发）
   void performRebuild();
   // 恢复状态（供冒烟/测试读取与日志）

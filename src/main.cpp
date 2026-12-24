@@ -56,6 +56,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
   // 启动时间线零点（进程入口）。只为埋点与日志对齐，后续所有 [boot] 行都是相对它的毫秒数
   bootStartMs();
   logLine("[boot] process_entry +0ms");
+  // 同步段埋点：这些点都在 runMessageLoop 之前，越晚结束，WebView2 的 Environment/Controller
+  // 就绪回调就被派发得越晚（同一线程，没有消息循环就不会派发）
+  auto bootMark = [](const char* name) {
+    logLine(std::string("[boot] ") + name + " +" + std::to_string(nowMs() - bootStartMs()) + "ms");
+  };
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
   if (auto fn = (SetDpiCtxFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"))
@@ -90,6 +95,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     return 1;
   }
   ModuleLoader& modules = runtime.modules();
+  bootMark("runtime_init_done");
   modules.registerBuiltin("fs", "fs.js");
   modules.registerBuiltin("path", "path.js");
   modules.registerBuiltin("os", "os.js");
@@ -127,11 +133,18 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     CoUninitialize();
     return 1;
   }
+  bootMark("host_startup_done");
   // ---- 宿主端脚本：垫片 → 组合根 ----
   evalScriptFile(runtime, appRootUtf8 + kPreludePath);
+  bootMark("prelude_done");
   runtime.evalStr("globalThis.__appRoot = \"" + toForwardSlashes(appRootUtf8) + "\";", "<boot>");
   evalScriptFile(runtime, appRootUtf8 + kMainHostPath);
+  bootMark("mainhost_done");
+  // 同步执行组合根：内部还有 preset 壁纸解码、全屏、scanApps、media.start 等同步初始化。
+  // 这段时间消息循环未运行 → WebView2 的就绪回调无法派发（是 +24ms → +720ms 的主要嫌疑）
+  bootMark("start_call_begin");
   runtime.callGlobal("__startHostApp", 0, nullptr);
+  bootMark("start_call_end");
 
   // ---- 消息循环 ----
   host.runMessageLoop();
