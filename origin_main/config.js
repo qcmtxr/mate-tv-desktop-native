@@ -1,8 +1,12 @@
 'use strict';
-// 主进程配置模块：userData 定位、配置读取、原子写入、150ms 防抖、设置默认值与入参校验。
+// 主进程配置模块：userData 定位、配置读取、原子写入、关键项立即落盘 / 高频项防抖、设置默认值与入参校验。
 // 只依赖注入的 app 与 fs/path；不直接 require('electron')，便于组合根按生命周期初始化。
 const path = require('path');
 const fs = require('fs');
+
+// 高频项（翻页、应用列表、布局）的合批窗口：连续翻页只写一次盘。
+// 关键开关不走这个窗口，见 createConfig 内的 saveNow。
+const SAVE_DEBOUNCE_MS = 150;
 
 const MAX_PATH_LEN = 1024, MAX_NAME_LEN = 256, MAX_PAGES = 24, MAX_PAGE_APPS = 64;
 const SETTING_BOOL = new Set(['fullscreen', 'glass', 'glow', 'autostart', 'lyrics', 'showTimeWeather']);
@@ -141,27 +145,67 @@ function createConfig(app, env = process.env) {
   }
   const config = loadConfig();
   config.homeLayout = normalizeHomeLayout(config);
-  // 落盘合并：翻页/使用记录是高频操作，150ms 防抖合批，退出前强制落盘（见 flush）
+  // ---------- 落盘策略 ----------
+  // 1) writeAtomic 是唯一写入口：先序列化 live config（一定是最新值），写临时文件，再原子替换。
+  //    rename 走 MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)：中途被强杀不会留下半截 config.json，
+  //    要么是旧的完整文件，要么是新的完整文件。
+  // 2) 关键开关（用户手动点的低频布尔）走 saveNow：同步写完才返回，不等防抖 —— 改完立刻强杀也不丢。
+  // 3) 高频项（翻页/使用记录/列表/布局）走 saveConfig：SAVE_DEBOUNCE_MS 合批，避免翻页时连续写盘。
+  // 串行化：QuickJS 单线程 + 同步文件 API，任意时刻只有一次写在执行；每次写都重新序列化 live config，
+  // 后写的一定不旧于先写，不存在"旧快照覆盖新快照"。
+  const tmpPath = configPath + '.tmp';
   let saveTimer = null;
-  function writeConfigNow() {
-    const tmp = configPath + '.tmp';
-    try {
-      fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
-      fs.renameSync(tmp, configPath); // Node 在 Windows 上带 REPLACE_EXISTING，可直接覆盖
-    } catch (e) { console.error('[config] save failed', e); }
+  let writeSeq = 0;
+  let lastSave = { ok: true, error: '', seq: 0, reason: 'init' };
+  // 写失败必须留痕：console.error 由宿主桥接成 native-host.log 的 [js:error] 行。
+  // 不允许"没写进磁盘"在界面上表现为"已保存"。
+  function markSaveFailed(reason, stage, err) {
+    const msg = (err && (err.message || err)) || 'unknown';
+    lastSave = { ok: false, error: stage + ': ' + msg, seq: writeSeq, reason };
+    console.error('[config] save failed reason=' + reason + ' stage=' + stage + ' path=' + configPath + ' err=' + msg);
   }
-  function saveConfig() { // 落盘统一写最新 config；调用方可继续传 config 作占位实参，函数不再声明形参
+  function writeAtomic(reason) {
+    const seq = ++writeSeq;
+    let text;
+    try { text = JSON.stringify(config, null, 2); }
+    catch (e) { markSaveFailed(reason, 'serialize', e); return false; }
+    try {
+      fs.writeFileSync(tmpPath, text);
+      fs.renameSync(tmpPath, configPath); // 覆盖已有文件：REPLACE_EXISTING
+    } catch (e) {
+      try { fs.rmSync(tmpPath); } catch { /* 临时文件清理失败不改变本次判定 */ }
+      markSaveFailed(reason, 'write', e);
+      return false;
+    }
+    lastSave = { ok: true, error: '', seq, reason };
+    console.log('[config] save ok seq=' + seq + ' reason=' + reason);
+    return true;
+  }
+  // 上次异常退出可能把 config.json.tmp 留在写与替换之间；启动时清掉，避免长期累积
+  try { if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath); } catch { /* 清理失败不影响启动 */ }
+  const writeConfigNow = (reason) => writeAtomic(reason || 'direct');
+  function saveConfig() { // 高频项：合批；调用方可继续传 config 作占位实参，函数不再声明形参
     if (saveTimer) return;
-    saveTimer = setTimeout(() => { saveTimer = null; writeConfigNow(); }, 150);
+    saveTimer = setTimeout(() => { saveTimer = null; writeAtomic('debounced'); }, SAVE_DEBOUNCE_MS);
+  }
+  // 关键项：立即同步落盘，返回是否真的写到了磁盘上
+  function saveNow(reason) {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    return writeAtomic(reason || 'sync');
   }
   function flush() {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; writeConfigNow(); }
+    if (!saveTimer) return lastSave.ok;
+    clearTimeout(saveTimer); saveTimer = null;
+    return writeAtomic('flush');
   }
-  return { configPath, config, loadConfig, saveConfig, writeConfigNow, flush };
+  return {
+    configPath, config, loadConfig, saveConfig, saveNow, writeConfigNow, flush,
+    lastSave: () => lastSave,
+  };
 }
 
 module.exports = {
-  createConfig,
+  createConfig, SAVE_DEBOUNCE_MS,
   SETTING_BOOL, SETTING_INT, SETTING_LIST, SETTING_DEFAULTS,
   MAX_PATH_LEN, MAX_NAME_LEN, MAX_PAGES, MAX_PAGE_APPS,
   isStr, clampInt, stripCtrl, validPathList, sanitizePages,

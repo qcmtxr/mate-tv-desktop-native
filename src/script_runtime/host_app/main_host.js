@@ -107,32 +107,51 @@ safeHandle('get-display-info', () => displayInfo());
 function currentSettings() {
   return buildSettings(config, app.getLoginItemSettings().openAtLogin);
 }
+
+// 关键开关：用户手动切换、低频、丢了会让下次启动状态错乱（毛玻璃/发光/歌词/时间天气/全屏）。
+// 这类变更必须"改完即落盘"，不等 saveConfig 的合批窗口；列表、翻页、布局仍走防抖。
+const CRITICAL_SETTINGS = new Set(['glass', 'glow', 'lyrics', 'showTimeWeather', 'fullscreen']);
+// 仅测试用：置 1 时把关键开关退回旧的纯防抖路径，用来证明落盘时序测试确实能抓到丢失窗口
+const FORCE_DEBOUNCE = N.getEnv('MATE_VERIFY_FORCE_DEBOUNCE') === '1';
+let lastPersist = { critical: false, ok: true };
+function persistSetting(key) {
+  if (CRITICAL_SETTINGS.has(key) && !FORCE_DEBOUNCE) lastPersist = { critical: true, ok: configStore.saveNow('setting:' + key) };
+  else { saveConfig(config); lastPersist = { critical: false, ok: true }; }
+  return lastPersist.ok;
+}
+
 function setSetting(key, val) {
   if (SETTING_BOOL.has(key)) {
     if (typeof val !== 'boolean') return currentSettings();
-    if (key === 'autostart') app.setLoginItemSettings({ openAtLogin: val });
-    else if (key === 'fullscreen') { config.fullscreen = val; delete config.hideTaskbar; saveConfig(config); applyFullscreen(); }
-    else { config[key] = val; saveConfig(config); }
+    if (key === 'autostart') { app.setLoginItemSettings({ openAtLogin: val }); lastPersist = { critical: false, ok: true }; }
+    else if (key === 'fullscreen') { config.fullscreen = val; delete config.hideTaskbar; persistSetting(key); applyFullscreen(); }
+    else { config[key] = val; persistSetting(key); }
   } else if (SETTING_INT.has(key)) {
     const n = clampInt(val, 0, 1024);
     if (n === null) return currentSettings();
     config[key] = n;
-    saveConfig(config);
+    persistSetting(key);
   } else if (SETTING_LIST.has(key)) {
     const list = validPathList(val);
     if (list === undefined) return currentSettings();
     config[key] = list;
-    saveConfig(config);
+    persistSetting(key);
   } else if (key === 'homeLayout') {
     const layout = sanitizeHomeLayout(val);
     if (layout === null) return currentSettings();
     config.homeLayout = layout;
-    saveConfig(config);
+    persistSetting(key);
   } else {
     return currentSettings();
   }
   if (key === 'lastPage') return currentSettings();
   const s = currentSettings();
+  // 关键开关没真正写到磁盘时，返回值必须能看出失败（失败本身已在 [config] save failed 留日志）
+  if (lastPersist.critical && !lastPersist.ok) {
+    const st = configStore.lastSave();
+    s.saved = false;
+    s.saveError = (st && st.error) || 'save failed';
+  }
   win.webContents.send('settings-changed', s);
   return s;
 }
@@ -425,6 +444,37 @@ globalThis.__onShutdown = () => cleanupOnce();
 
 // ---------- 启动 ----------
 globalThis.__startHostApp = () => {
+  // 测试探针：宿主侧定点写设置（不经渲染层），用来判定"设置已生效、但落盘是否已经完成"。
+  // 格式 "key=val@ms;key=val@ms"，@ms 相对启动；不带 @ms 立即写。
+  // 每次写完打 [probe] setting applied，测试脚本据此在生效瞬间杀进程，验证落盘时序。
+  const probeCmd = N.getEnv('MATE_VERIFY_SETTING_CMD') || '';
+  if (probeCmd) {
+    // 按 key 的真实类型解析：布尔项必须给 boolean，否则 setSetting 的类型校验会直接丢弃这次写入
+    const parseVal = (key, raw) => {
+      if (SETTING_BOOL.has(key)) return raw === '1' || raw === 'true';
+      if (SETTING_INT.has(key)) return /^-?\d+$/.test(raw) ? parseInt(raw, 10) : NaN;
+      return raw;
+    };
+    for (const part of probeCmd.split(';')) {
+      const seg = part.trim();
+      if (!seg) continue;
+      const at = seg.lastIndexOf('@');
+      const body = at > 0 ? seg.slice(0, at) : seg;
+      const delay = at > 0 ? parseInt(seg.slice(at + 1), 10) : 0;
+      const eq = body.indexOf('=');
+      if (eq <= 0) continue;
+      const k = body.slice(0, eq);
+      const v = parseVal(k, body.slice(eq + 1));
+      const run = () => {
+        try {
+          const s = setSetting(k, v);
+          const mode = (CRITICAL_SETTINGS.has(k) && !FORCE_DEBOUNCE) ? 'now' : 'deferred';
+          console.log('[probe] setting applied key=' + k + ' mode=' + mode + ' wrote=' + (s && s.saved === false ? 0 : 1));
+        } catch (e) { console.error('[probe] setting cmd failed ' + k + ': ' + (e && e.message)); }
+      };
+      if (delay > 0) setTimeout(run, delay); else run();
+    }
+  }
   installPresetWallpapers();
   if (process.env.SMOKE_TEST && process.env.SMOKE_KEEP_GLASS !== '1') config.glass = false;
   if (process.env.SMOKE_TEST) config.fullscreen = false;
