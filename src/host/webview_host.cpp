@@ -69,9 +69,14 @@ class EnvOptions : public ICoreWebView2EnvironmentOptions, public ICoreWebView2E
   //  - 遮挡降频/后台节流仅视觉验证模式关闭（原版仅 SMOKE_TEST 关闭，生产保留
   //    Chromium 的遮挡降频与后台节流）。
   //  - force-device-scale-factor=1 与原版一致：整条链路跑在物理像素上。
+  //  - 不含任何代理参数（2026-12-24 产品决策）：旧基线沿用了原版的
+  //    `--no-proxy-server`，即强制直连、忽略系统代理。隔离实验显示"显式代理配置"
+  //    会让 WebView2 首份文档加载多等约 2.1s（窗口可见 3.24s → 1.18s），
+  //    去掉后 WebView2 改为跟随系统代理设置；本地映射页与 matetv-* 自定义 scheme
+  //    不经代理，只有天气等外网请求受影响。详见 docs 报告 §8.6。
   EnvOptions() {
     char b[8]{};
-    std::wstring args = L"--no-proxy-server --force-device-scale-factor=1";
+    std::wstring args = L"--force-device-scale-factor=1";
     if (GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
       args += L" --disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling"
               L" --disable-backgrounding-occluded-windows";
@@ -498,6 +503,16 @@ bool WebViewHost::startEnvironment() {
   std::wstring userDataDir = userBase + L"\\webview2";
   CreateDirectoryW(userBase.c_str(), nullptr);
   CreateDirectoryW(userDataDir.c_str(), nullptr);
+
+  // 记录最终交给 WebView2 的参数：browserArgs 会随环境变量（视觉验证 / 关沙箱）变化，
+  // 且"是否含代理参数"直接决定首屏多等 2.1s 还是不等，出问题时先看这一行。
+  {
+    LPWSTR got = nullptr;
+    if (SUCCEEDED(opts->get_AdditionalBrowserArguments(&got)) && got) {
+      logLine("[env] browserArgs=" + wideToUtf8(std::wstring(got)));
+      CoTaskMemFree(got);
+    }
+  }
 
   HRESULT hr = createEnvFn_(nullptr, userDataDir.c_str(), opts.get(), new EnvironmentCompleted(this, gen));
   if (FAILED(hr)) {
