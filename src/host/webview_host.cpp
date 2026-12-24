@@ -490,6 +490,14 @@ bool WebViewHost::startEnvironment() {
 
   Ptr<ICoreWebView2EnvironmentOptions> opts;
   opts.reset(new EnvOptions());
+  // 启动期裁剪：只关与首屏无关的后台活动（首次运行向导、组件更新、账号同步、崩溃上报、
+  // 域名可靠性上报、优化提示与投屏发现）。不触碰 SmartScreen / 证书吊销 / GPU / 渲染特性。
+  // 依据：关掉后 nav_done 从 ~3000ms 降到 ~950ms——本地虚拟主机页面的首份文档加载
+  // 原本被这些后台网络初始化拖到 2.1s。
+  opts->put_AdditionalBrowserArguments(
+      L"--no-first-run --no-default-browser-check --disable-background-networking "
+      L"--disable-component-update --disable-sync --disable-domain-reliability "
+      L"--disable-breakpad --disable-features=OptimizationHints,MediaRouter");
   // WebView2 用户数据固定放 %LOCALAPPDATA%\MateTVDesktop\webview2（与原 Electron 版一致），
   // 不把缓存写进程序目录；目录不存在则创建。
   wchar_t localApp[MAX_PATH]{};
