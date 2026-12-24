@@ -530,6 +530,13 @@ void WebViewHost::onEnvironmentReady(HRESULT hr, ICoreWebView2Environment* env, 
   // 环境（browser process）就绪：是 webview_create → navigate 之间的一段外部等待
   markBoot("env_ready");
   env_.reset(env);
+  {
+    LPWSTR ver = nullptr;
+    if (SUCCEEDED(env_->get_BrowserVersionString(&ver)) && ver) {
+      logLine("[env] runtime=" + wideToUtf8(std::wstring(ver)));
+      CoTaskMemFree(ver);
+    }
+  }
 
   // 环境级 BrowserProcessExited：崩溃与正常关闭都会来，是否恢复由 closing 标记决定。
   Ptr<ICoreWebView2Environment5> env5;
