@@ -993,7 +993,7 @@ body.wall-light .folder-add:hover { background: rgba(255, 255, 255, .5); color: 
    body.glass-blur（毛玻璃开关）打开后全体统一加 --glass-blur。 */
 .home-wide, .home-square, .home-folder, .dock-group, #hero, #ext-panel,
 .status-btn, .avatar, #ext-clock, #scene-add, #organize-bar,
-#drawer-panel, #settings-panel, #search-panel, #control-pop, #ctx-menu, #mini-prompt {
+#drawer-panel, #settings-panel, #search-panel, #control-pop, #ctx-menu, #ctx-submenu, #mini-prompt {
   background: var(--glass-bg);
   border: var(--glass-border);
   box-shadow: var(--glass-shadow);
@@ -1004,7 +1004,7 @@ body.wall-light .folder-add:hover { background: rgba(255, 255, 255, .5); color: 
 #ext-clock, #organize-bar { border-radius: var(--r-pill); }
 
 /* 弹层内部语义色：默认暗壁纸白字；body.wall-light（浅色壁纸）切回墨字 + 浅色内部填充 */
-#drawer-panel, #search-panel, #ctx-menu, #mini-prompt {
+#drawer-panel, #search-panel, #ctx-menu, #ctx-submenu, #mini-prompt {
   color: var(--panel-ink);
   --ink: var(--panel-ink);
   --ink-2: var(--panel-ink-2);
@@ -1012,7 +1012,7 @@ body.wall-light .folder-add:hover { background: rgba(255, 255, 255, .5); color: 
   --ink-line: var(--panel-line);
 }
 body.wall-light #drawer-panel, body.wall-light #search-panel,
-body.wall-light #ctx-menu, body.wall-light #mini-prompt {
+body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-prompt {
   color: var(--ink);
   --ink: #1c1d24;
   --ink-2: rgba(28, 29, 36, .62);
@@ -1033,9 +1033,9 @@ body.wall-light #ctx-menu, body.wall-light #mini-prompt {
    不再列入 L2 中玻璃；下方墨字/壁纸反色也只作用于真正的 L2–L4 弹层。 */
 #control-pop, #drawer-panel { background: var(--glass-medium-bg); }               /* L2 .70 */
 #settings-panel, #search-panel { background: var(--glass-readable-bg); }          /* L3 .78 */
-#ctx-menu, #mini-prompt { background: var(--glass-solid-bg); }                    /* L4 .86 */
+#ctx-menu, #ctx-submenu, #mini-prompt { background: var(--glass-solid-bg); }     /* L4 .86 */
 /* L2–L4 为浅底固定墨字：与壁纸明暗、毛玻璃开关均解耦，文字对比不随壁纸漂移 */
-#control-pop, #drawer-panel, #settings-panel, #search-panel, #ctx-menu, #mini-prompt {
+#control-pop, #drawer-panel, #settings-panel, #search-panel, #ctx-menu, #ctx-submenu, #mini-prompt {
   color: var(--text-primary);
   --ink: var(--text-primary);
   --ink-2: var(--text-secondary);
@@ -1054,7 +1054,7 @@ body.wall-light #ctx-menu, body.wall-light #mini-prompt {
 }
 /* 浅色壁纸覆写：L2–L4 恒为浅底墨字，不再需要壁纸相关的反向令牌 */
 body.wall-light #drawer-panel, body.wall-light #search-panel,
-body.wall-light #ctx-menu, body.wall-light #mini-prompt {
+body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-prompt {
   color: var(--text-primary);
   --ink: var(--text-primary);
   --ink-2: var(--text-secondary);
@@ -1079,7 +1079,7 @@ body.glass-blur .status-btn, body.glass-blur .avatar, body.glass-blur #ext-clock
 body.glass-blur #organize-bar,
 body.glass-blur .home-music.is-active .mc-play,
 body.glass-blur #drawer-panel, body.glass-blur #settings-panel, body.glass-blur #search-panel,
-body.glass-blur #control-pop, body.glass-blur #ctx-menu, body.glass-blur #mini-prompt {
+body.glass-blur #control-pop, body.glass-blur #ctx-menu, body.glass-blur #ctx-submenu, body.glass-blur #mini-prompt {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
 }
@@ -1242,11 +1242,24 @@ body.organizing .ext-app:hover { transform: none; }
 
 /* TV 列表菜单：标题/说明 + 遥控器焦点态 */
 /* 菜单随 #ui 舞台缩放：最大高度由 showMenu 按舞台视口换算写入（vh 在 zoom 内不可直接复用） */
-#ctx-menu { overflow-y: auto; }
+#ctx-menu, #ctx-submenu { overflow-y: auto; }
 .menu-item:disabled { opacity: .38; cursor: default; }
 .menu-item:disabled:hover { background: none; }
-#ctx-menu::-webkit-scrollbar { width: 5px; }
-#ctx-menu::-webkit-scrollbar-thumb { background: var(--panel-track); border-radius: 3px; }
+#ctx-menu::-webkit-scrollbar, #ctx-submenu::-webkit-scrollbar { width: 5px; }
+#ctx-menu::-webkit-scrollbar-thumb, #ctx-submenu::-webkit-scrollbar-thumb { background: var(--panel-track); border-radius: 3px; }
+/* 悬停子菜单：与父菜单同材质/圆角/内边距/行高，仅位移 6px 与透明度过渡，对齐父项上沿 */
+#ctx-submenu {
+  position: fixed; z-index: 41; min-width: 186px; max-width: 280px; padding: 8px;
+  animation: submenu-in .18s var(--ease-spring);
+}
+#ctx-submenu.flip-left { animation-name: submenu-in-left; }
+@keyframes submenu-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+@keyframes submenu-in-left { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: none; } }
+.menu-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu-arrow { display: flex; align-items: center; opacity: .6; transition: opacity .15s, transform .15s var(--ease-spring); }
+.menu-arrow svg { width: 14px; height: 14px; color: var(--ink-2); }
+.menu-item[aria-expanded="true"] { background: var(--panel-fill-hover); }
+.menu-item[aria-expanded="true"] .menu-arrow { opacity: 1; transform: translateX(2px); }
 .menu-head { padding: 10px 14px 9px; margin-bottom: 6px; border-bottom: 1px solid var(--ink-line); }
 .menu-title { font-size: var(--fp16); font-weight: 600; }
 .menu-desc { font-size: var(--fp12); color: var(--ink-2); margin-top: 3px; line-height: 1.5; }
@@ -1419,7 +1432,7 @@ body.organizing .ext-app:hover { transform: none; }
   #drawer:not([hidden]), #settings:not([hidden]),
   #search-pop:not([hidden]), #search-panel,
   #drawer-panel, #settings-panel, #control-pop:not([hidden]),
-  #ctx-menu, #mini-prompt:not([hidden]),
+  #ctx-menu, #ctx-submenu, #mini-prompt:not([hidden]),
   #wallpaper > img, #wallpaper > video, #wallpaper > svg,
   .mc-art, .mc-meta, .mc-lyric-line, .mc-cover, .mc-neutral, .mc-record, .mc-btn { animation: none !important; transition: none !important; }
   .mc-bar i { transition: none !important; }
