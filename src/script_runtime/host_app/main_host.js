@@ -67,6 +67,7 @@ function emitWin(ev) {
 }
 
 const loadOnceListeners = [];
+const loadPersistentListeners = new Set();
 const webContents = {
   send(channel, payload) {
     try { N.postToWeb(JSON.stringify({ kind: 'event', channel, payload: payload === undefined ? null : payload })); }
@@ -74,7 +75,7 @@ const webContents = {
   },
   isLoading: () => N.isLoading(),
   isDestroyed: () => false,
-  on(ev, fn) { if (ev === 'did-finish-load') loadOnceListeners.push(fn); },
+  on(ev, fn) { if (ev === 'did-finish-load') loadPersistentListeners.add(fn); },
   once(ev, fn) { if (ev === 'did-finish-load') loadOnceListeners.push(fn); },
 };
 
@@ -176,8 +177,6 @@ safeHandle('set-setting', (_e, key, val) => setSetting(key, val));
 // ---------- 内置壁纸 ----------
 const WALLPAPER_PRESETS = [
   { id: 'ridge-dusk', name: '暮色山脊', file: 'ridge-dusk.jpg' },
-  { id: 'alpine-sunrise', name: '日照金山', file: 'alpine-sunrise.jpg' },
-  { id: 'milky-way', name: '星河山峦', file: 'milky-way.jpg' },
   { id: 'alpine-river', name: '冰川河谷', file: 'alpine-river.jpg' },
   { id: 'huizhou-village', name: '徽州秋色', file: 'huizhou-village.jpg' },
 ];
@@ -259,7 +258,7 @@ safeHandle('http-get', async (_e, url, timeoutMs) => {
   }
   const t = Math.max(1000, Math.min(10000, Number(timeoutMs) || 8000));
   try {
-    const r = await N.httpGet(url, 'Accept: application/json', t, 256 * 1024, '');
+    const r = await N.httpGet(url, 'Accept: application/json\r\nUser-Agent: MateTV-Desktop/' + APP_VERSION, t, 256 * 1024, '');
     return { ok: r.status === 200, status: r.status, body: r.body || '' };
   } catch (err) {
     console.warn('[net] http-get failed: ' + (err && err.message));
@@ -413,6 +412,7 @@ globalThis.__onWebMessage = (jsonText) => {
 };
 
 globalThis.__onNavigationCompleted = () => {
+  for (const fn of [...loadPersistentListeners]) { try { fn(); } catch {} }
   while (loadOnceListeners.length) { const fn = loadOnceListeners.shift(); try { fn(); } catch {} }
   // 页面重载后补发宿主已持有的运行状态：渲染层在加载期间无法接收推送，
   // 而恢复后的页面不应依赖"下一次状态变化"才显示音乐卡片。
@@ -554,12 +554,22 @@ globalThis.__startHostApp = () => {
   // scanApps 是同步的：全量枚举开始菜单快捷方式 + 3 个 Uninstall 注册表根，期间消息循环停摆
   const scanned = apps.scanApps();
   lap('scan_apps_done');
-  apps.extractIcons(scanned).then(() => {
-    console.log('[host] icon extraction finished');
-  }).catch((e) => {
-    console.error('[icons] extract crashed:', e && e.message);
-    apps.abortIcons();
-  });
+  // 图标提取放到页面导航完成后再启动：__startHostApp 在 WebView2 controller 创建与消息循环之前同步执行，
+  // 冷缓存/图标版本升级时旧目录清理 + 批量解码会把 controller_ready 和 nav_done 一起拖慢数秒。
+  // 4s 定时器兜底：导航失败也能保证图标提取启动；两者只触发一次。
+  let iconsExtractStarted = false;
+  const startExtractIcons = () => {
+    if (iconsExtractStarted) return;
+    iconsExtractStarted = true;
+    apps.extractIcons(scanned).then(() => {
+      console.log('[host] icon extraction finished');
+    }).catch((e) => {
+      console.error('[icons] extract crashed:', e && e.message);
+      apps.abortIcons();
+    });
+  };
+  win.webContents.once('did-finish-load', startExtractIcons);
+  setTimeout(startExtractIcons, 4000);
   system.bindWindow(win);
   media.start();
   lap('end');

@@ -42,6 +42,17 @@ bool NativeHelper::start() {
 bool NativeHelper::startLocked() {
   if (stopped_) return false;
   if (running_.load()) return true;
+  // 助手进程退出后旧 reader 线程已结束但可能尚未 join：
+  // joinable 状态下对 std::thread 做 move 赋值会触发 std::terminate，必须先 join。
+  if (reader_.joinable()) reader_.join();
+  // 必须在 spawn() 覆盖成员之前关闭上一轮的三个句柄：否则关掉的是新管道的
+  // hStdin_/hStdout_/hProcess_，子进程 stdin 立刻 EOF 秒退、音乐卡永久空态。
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (hStdin_) { CloseHandle(hStdin_); hStdin_ = nullptr; }
+    if (hStdout_) { CloseHandle(hStdout_); hStdout_ = nullptr; }
+    if (hProcess_) { CloseHandle(hProcess_); hProcess_ = nullptr; }
+  }
   if (!spawn()) return false;
   running_.store(true);
   {
@@ -51,17 +62,6 @@ bool NativeHelper::startLocked() {
     sawValidLine_ = false;
     healthyAtMs_ = 0;
     restartAtMs_ = 0;
-  }
-  // 助手进程退出后旧 reader 线程已结束但可能尚未 join：
-  // joinable 状态下对 std::thread 做 move 赋值会触发 std::terminate，必须先 join。
-  if (reader_.joinable()) reader_.join();
-  // 旧进程的三个句柄在 spawn() 中被直接覆盖会泄漏（实测每次重启 +3 个句柄）。
-  // reader 已 join，此时不会再用旧 hStdout_，可安全关闭上一轮残留。
-  {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (hStdin_) { CloseHandle(hStdin_); hStdin_ = nullptr; }
-    if (hStdout_) { CloseHandle(hStdout_); hStdout_ = nullptr; }
-    if (hProcess_) { CloseHandle(hProcess_); hProcess_ = nullptr; }
   }
   reader_ = std::thread([this] { readerLoop(); });
   if (!watchdog_.joinable()) watchdog_ = std::thread([this] { watchdogLoop(); });
@@ -168,7 +168,10 @@ void NativeHelper::request(const std::string& cmd, uint32_t timeoutMs, HelperRep
   }
   {
     std::lock_guard<std::mutex> lk(mu_);
-    if (!hStdin_) {
+    // 在途请求上限：每条命令经同步 WriteFile 写入 4KB 管道，子进程若卡死不读 stdin，
+    // 无上限积压会把管道写满、持 mu_ 阻塞在 WriteFile 上，进而卡死 watchdog 超时清理与 stop()。
+    // 32 条小命令远小于管道容量，写满风险被封住。
+    if (!hStdin_ || pending_.size() >= 32) {
       if (reply) reply(false, "");
       return;
     }
@@ -225,12 +228,15 @@ void NativeHelper::handleLine(const std::string& raw) {
       if (!healthyAtMs_) healthyAtMs_ = nowMs() + kHealthyAfterMs;
     }
     // 助手固定输出 {"type":"progress",...} 走进度通道，其余走状态通道（与原 Node 版一致）
-    if (line.find("\"type\":\"progress\"") != std::string::npos) {
+    if (line.rfind("{\"type\":\"progress\"", 0) == 0) {
       if (progressHandler_) progressHandler_(line);
       return;
     }
-    if (line.find("unsupported") != std::string::npos) {
+    // unsupported 通知只走 unsupportedHandler_（MediaManager 同样投递 helperState）：
+    // 此前还会落到下面的 stateHandler_，同一条消息被投递两次；精确匹配字段避免歌名含 unsupported 误触发。
+    if (line.find("\"unsupported\":true") != std::string::npos) {
       if (unsupportedHandler_) unsupportedHandler_(line);
+      return;
     }
     if (stateHandler_) stateHandler_(line);
   }
@@ -238,6 +244,7 @@ void NativeHelper::handleLine(const std::string& raw) {
 
 void NativeHelper::readerLoop() {
   std::string buf;
+  size_t scanPos = 0;  // 已扫描确认无换行的前缀长度：16KB 分片追加时只扫新字节，避免单行大 JSON 反复全量 find 成 O(N^2)
   char chunk[16384];
   for (;;) {
     HANDLE h = nullptr;
@@ -250,12 +257,15 @@ void NativeHelper::readerLoop() {
     if (!ReadFile(h, chunk, sizeof(chunk), &rd, nullptr) || rd == 0) break;
     buf.append(chunk, rd);
     size_t pos;
-    while ((pos = buf.find('\n')) != std::string::npos) {
+    while ((pos = buf.find('\n', scanPos)) != std::string::npos) {
       std::string line = buf.substr(0, pos);
       buf.erase(0, pos + 1);
+      scanPos = 0;
       handleLine(line);
     }
-    if (buf.size() > (1u << 20)) buf.clear();
+    scanPos = buf.size();
+    // 单行状态 JSON 可携带 base64 封面；上限仅用于兜底异常/失控的无换行输出。
+    if (buf.size() > (8u << 20)) { buf.clear(); scanPos = 0; }
   }
   onProcessExit();
 }

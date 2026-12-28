@@ -253,6 +253,9 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     return doScanApps();
   }
   function doScanApps(opts) {
+    // 重扫必须重新解析 .lnk：此前 lnkInfoMemo 进程内永不清空，后台重扫仍拿到旧的目标/图标路径，
+    // 用户修改快捷方式后要重启应用才生效。
+    lnkInfoMemo.clear();
     const prevList = (opts && opts.fromCache) ? appScan.list : null;
     const roots = [
       path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
@@ -327,8 +330,8 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
   // 图标提取可能几秒才完成：get-icons 等到提取结束再返回，渲染层因此不必依赖一次性的 icons-ready 广播
   safeHandle('get-icons', async () => { await iconReady; return iconMap; });
 
-  // ---------- 应用图标：koffi 直调 Win32，全程零子进程 ----------
-  // PrivateExtractIconsW 直接取 256px jumbo 帧（拿不到退 48/32px），.lnk 目标用内置解析器解出；
+  // ---------- 应用图标：宿主 C++ 直调 Win32（JS 侧保留 koffi 回退），全程零子进程 ----------
+  // PrivateExtractIconsW 按 192/96/48/32 逐级提取，.lnk 目标用内置解析器解出；
   // 解不出的再经 SHGetFileInfoW 让 shell 解析关联图标（.chm/.url/IDList→imageres 等），最后 shell 直取小尺寸兑底。
   // HICON→GetDIBits→RGBA→PNG（zlib 手写编码）。缓存目录 icon-cache-v<算法版本>，文件名 md5(版本|路径)，改算法升版本即整体失效。
   let iconMap = {}; // 路径→matetv-icon:// URL 映射（图标本体不再经 IPC base64 传输）
@@ -400,11 +403,20 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
         try {
           const liFlags = b.readUInt32LE(off + 8);
           if (liFlags & 0x1) {
-            const lbp = off + b.readUInt32LE(off + 16);
-            let e = lbp, s;
-            if (liFlags & 0x80) { while (e + 1 < b.length && b.readUInt16LE(e) !== 0) e += 2; s = b.toString('utf16le', lbp, e); }
-            else { while (e < b.length && b[e] !== 0) e++; s = ansiToString(b.slice(lbp, e)); }
-            if (s) r.target = s;
+            const hdrSz = b.readUInt32LE(off + 4);
+            const useUni = !!(liFlags & 0x80) && hdrSz >= 0x24;
+            // LocalBasePathOffsetUnicode 仅在 HeaderSize>=0x24 时存在于 off+28；off+16 是 ANSI 偏移。
+            // 偏移为 0 时必须跳过：原代码 lbp=off+0 会把 LinkInfoSize 字段本身读成目标路径乱码。
+            const cands = useUni ? [[b.readUInt32LE(off + 28), true], [b.readUInt32LE(off + 16), false]] : [[b.readUInt32LE(off + 16), false]];
+            for (const [relOff, isUni] of cands) {
+              if (!relOff) continue;
+              const lbp = off + relOff;
+              if (lbp <= off || lbp >= b.length) continue;
+              let e = lbp, s;
+              if (isUni) { while (e + 1 < b.length && b.readUInt16LE(e) !== 0) e += 2; s = b.toString('utf16le', lbp, e); }
+              else { while (e < b.length && b[e] !== 0) e++; s = ansiToString(b.slice(lbp, e)); }
+              if (s) { r.target = s; break; }
+            }
           }
         } catch { /* 目标解不出不致命，继续 IconLocation */ }
         off += b.readUInt32LE(off); // LinkInfoSize：整块跳过（包括网络路径分支）
@@ -508,9 +520,9 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     } finally { DestroyIcon(hicon); }
   }
 
-  // 资源文件第 index 帧（负数=资源 ID）→ PNG；96/48/32 逐级降级（渲染层最大 62px，96px 覆盖高 DPI）
+  // 资源文件第 index 帧（负数=资源 ID）→ PNG；192/96/48/32 逐级降级（舞台 1.25 倍时 Dock 图标 77.5px，192 提供 2.5× 超采样）
   function iconPngFor(file, index = 0) {
-    for (const size of [96, 48, 32]) {
+    for (const size of [192, 96, 48, 32]) {
       const phBuf = Buffer.alloc(8), pidBuf = Buffer.alloc(4);
       const hicon = PrivateExtractIconsW(file, index, size, size, phBuf, pidBuf, 1, 0) > 0 ? koffi.decode(phBuf, 0, 'void *') : null;
       if (!hicon || !Number(hicon)) continue;
@@ -589,7 +601,7 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
   async function extractIcons(apps) {
     const crypto = require('crypto');
     // 提取算法版本：改图标链路（lnkInfo/关联解析/尺寸策略等）时 +1，目录与 hash 同时变化，旧缓存整体失效
-    const ICON_CACHE_VER = 4;
+    const ICON_CACHE_VER = 6;
     const userData = app.getPath('userData');
     const outDir = path.join(userData, `icon-cache-v${ICON_CACHE_VER}`);
     fs.mkdirSync(outDir, { recursive: true });

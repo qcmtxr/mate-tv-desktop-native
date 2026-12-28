@@ -156,7 +156,7 @@ function scoreNeteaseSong(song, track) {
 }
 
 function createLyrics({ safeHandle, getConfig, version }) {
-  const userAgent = `MateTV-Desktop/${version || '0.1.7'}`;
+  const userAgent = `MateTV-Desktop/${version || '0.2.6'}`;
   const smoke = !!process.env.SMOKE_TEST;
   const cache = new Map(); // key -> { synced, plain }（含负缓存）
   const inflight = new Map(); // key -> Promise
@@ -262,7 +262,8 @@ function createLyrics({ safeHandle, getConfig, version }) {
       return val;
     }
     if (inflight.has(key)) return inflight.get(key);
-    if (Date.now() < cooldownUntil) return EMPTY;
+    // 不在外层按 cooldownUntil 直接返回 EMPTY：该冷却只来自 lrclib 的 429/503，
+    // fetchLyrics 内部已单独跳过冷却期的 lrclib 并继续尝试网易云兜底；外层拦截会把国内可达兜底一起误杀。
     const p = fetchLyrics({ title, artist, album, dur })
       .then((res) => remember(key, res))
       .catch(() => EMPTY)

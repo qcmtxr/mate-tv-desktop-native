@@ -116,6 +116,41 @@ std::vector<uint8_t> hiconToPngBytes(HICON hicon) {
   return result;
 }
 
+// HBITMAP（IShellItemImageFactory 返回的 32bpp 预乘 alpha 位图）→ RGBA PNG；接管并释放 hbm。
+std::vector<uint8_t> hbitmapToPngBytes(HBITMAP hbm) {
+  std::vector<uint8_t> out;
+  if (!hbm) return out;
+  BITMAP bm{};
+  if (!GetObjectW(hbm, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight == 0) { DeleteObject(hbm); return out; }
+  int w = bm.bmWidth, h = std::abs(bm.bmHeight);
+  HDC hdc = GetDC(nullptr);
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = w;
+  bmi.bmiHeader.biHeight = -h;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+  std::vector<uint8_t> pix((size_t)w * h * 4);
+  if (GetDIBits(hdc, hbm, 0, (UINT)h, pix.data(), &bmi, DIB_RGB_COLORS) == h) {
+    for (size_t i = 0; i < pix.size(); i += 4) {
+      std::swap(pix[i], pix[i + 2]);  // BGRA -> RGBA
+      uint32_t a = pix[i + 3];
+      if (a == 0) { pix[i] = pix[i + 1] = pix[i + 2] = 0; }
+      else if (a < 255) {  // 解除预乘 alpha，避免边缘发黑
+        for (int c = 0; c < 3; ++c) {
+          uint32_t v = (pix[i + c] * 255u + a / 2) / a;
+          pix[i + c] = (uint8_t)(v > 255 ? 255 : v);
+        }
+      }
+    }
+    out = encodePngRgba(w, h, pix.data());
+  }
+  ReleaseDC(nullptr, hdc);
+  DeleteObject(hbm);
+  return out;
+}
+
 } // namespace
 
 // ============================ 文件系统 ============================
@@ -129,9 +164,13 @@ bool SystemManager::fsRead(const std::wstring& path, std::vector<uint8_t>& out) 
 }
 
 bool SystemManager::fsReadUtf8(const std::wstring& path, std::string& out) {
+  // 先查大小再读文件：原实现先把整个文件读进内存再判 >64MB，超大文件会先撑爆内存
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) { out.clear(); return false; }
+  uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+  if (sz > (64ull << 20)) { out.clear(); return false; }
   std::vector<uint8_t> bytes;
   if (!readFileBytes(path, bytes)) { out.clear(); return false; }
-  if (bytes.size() > (64u << 20)) { out.clear(); return false; }
   out.assign((const char*)bytes.data(), bytes.size());
   return true;
 }
@@ -318,7 +357,9 @@ bool SystemManager::pidlToPath(const std::vector<uint8_t>& pidl, std::wstring& o
 
 bool SystemManager::iconPngFor(const std::wstring& file, int index, std::vector<uint8_t>& out) {
   out.clear();
-  for (int size : {96, 48, 32}) {
+  // 192 起步：舞台 1.25 倍缩放下 Dock 图标占 77.5 物理像素，192 提供 2.5× 超采样；
+  // 上游 ICO 没有 192 时 PrivateExtractIconsW 会从 256 缩小或退回 96/48/32。
+  for (int size : {192, 96, 48, 32}) {
     HICON h = extractIconSized(file, index, size);
     if (!h) continue;
     std::vector<uint8_t> png = hiconToPngBytes(h);  // 接管并释放 HICON
@@ -338,12 +379,21 @@ bool SystemManager::shellIconLocation(const std::wstring& path, std::wstring& ou
 }
 
 bool SystemManager::shellIconPng(const std::wstring& path, bool small, std::vector<uint8_t>& out) {
+  // ⑤⑥ shell 兜底此前用 SHGFI_ICON(32px)/SHGFI_SMALLICON(16px)，192 版缓存里照样糊。
+  // 改用 IShellItemImageFactory 按 192x192 请求无箭头图标，与 iconPngFor 尺寸对齐。
   out.clear();
-  SHFILEINFOW sfi{};
-  UINT flags = SHGFI_ICON | (small ? SHGFI_SMALLICON : 0);
-  if (!SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi), flags)) return false;
-  if (!sfi.hIcon) return false;
-  out = hiconToPngBytes(sfi.hIcon);
+  IShellItem* item = nullptr;
+  if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) || !item) return false;
+  IShellItemImageFactory* fac = nullptr;
+  HRESULT hr = item->QueryInterface(IID_PPV_ARGS(&fac));
+  item->Release();
+  if (FAILED(hr) || !fac) return false;
+  SIZE sz{192, 192};
+  HBITMAP hbm = nullptr;
+  hr = fac->GetImage(sz, SIIGBF_ICONONLY, &hbm);
+  fac->Release();
+  if (FAILED(hr) || !hbm) { if (hbm) DeleteObject(hbm); return false; }
+  out = hbitmapToPngBytes(hbm);
   return !out.empty();
 }
 
@@ -482,13 +532,37 @@ void SystemManager::httpGet(const std::wstring& url, const std::string& headers,
       uc.lpszUrlPath = pathBuf;
       uc.dwUrlPathLength = 8191;
       if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) break;
+      // User-Agent 优先取调用方 headers 里的值（版本号由 main_host.js 的 APP_VERSION 单点维护），
+      // 避免 C++ 手抄版本号导致升级后天气请求 UA 与歌词/更新 UA 不一致。
+      std::wstring ua = L"MateTV-Desktop";
+      std::wstring hdrAll = utf8ToWide(headers);
+      size_t hp = 0;
+      while (hp < hdrAll.size()) {
+        size_t nl = hdrAll.find(L'\n', hp);
+        if (nl == std::wstring::npos) nl = hdrAll.size();
+        std::wstring line = hdrAll.substr(hp, nl - hp);
+        size_t colon = line.find(L':');
+        if (colon != std::wstring::npos) {
+          std::wstring name = line.substr(0, colon);
+          for (auto& ch : name) ch = (wchar_t)towlower(ch);
+          if (name == L"user-agent") {
+            size_t vs = line.find_first_not_of(L" \t", colon + 1);
+            size_t ve = line.find_last_not_of(L" \t\r");
+            if (vs != std::wstring::npos && ve != std::wstring::npos && ve >= vs) {
+              std::wstring val = line.substr(vs, ve - vs + 1);
+              if (!val.empty() && val.size() < 200) ua = val;
+            }
+          }
+        }
+        hp = nl + 1;
+      }
       // 显式网络策略：绝不以 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY 读取系统代理。
       // 直连用 NO_PROXY；仅当调用方显式传入代理地址时才走 NAMED_PROXY。
       if (proxy.empty()) {
-        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.6", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
+        hSession = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
                                WINHTTP_NO_PROXY_BYPASS, 0);
       } else {
-        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.6", WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(),
+        hSession = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(),
                                WINHTTP_NO_PROXY_BYPASS, 0);
       }
       if (!hSession) break;

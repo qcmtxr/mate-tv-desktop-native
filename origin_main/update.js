@@ -9,8 +9,8 @@
 const https = require('https');
 const { shell } = require('electron');
 
-const API = 'https://api.github.com/repos/qcmtxr/mate-tv-desktop/releases/latest';
-const RELEASES = 'https://github.com/qcmtxr/mate-tv-desktop/releases/latest';
+const API = 'https://api.github.com/repos/qcmtxr/mate-tv-desktop-native/releases/latest';
+const RELEASES = 'https://github.com/qcmtxr/mate-tv-desktop-native/releases/latest';
 const TIMEOUT_MS = 8000;
 const MAX_RESP_BYTES = 256 * 1024;
 
@@ -68,7 +68,7 @@ function createUpdate({ safeHandle, version, getSmoke }) {
     const tag = String(r.body.tag_name || '').trim();
     const latest = parseVersion(tag) ? tag.replace(/^v/i, '') : '';
     const htmlUrl = String(r.body.html_url || '');
-    const safeUrl = /^https:\/\/github\.com\/qcmtxr\/mate-tv-desktop\/releases\//i.test(htmlUrl) ? htmlUrl : RELEASES;
+    const safeUrl = /^https:\/\/github\.com\/qcmtxr\/mate-tv-desktop-native\/releases\//i.test(htmlUrl) ? htmlUrl : RELEASES;
     return {
       ok: true,
       available: !!latest && newer(latest, version),

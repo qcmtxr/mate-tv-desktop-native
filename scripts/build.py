@@ -98,7 +98,7 @@ run([
     "-I", helper_src_dir, *helper_cpps,
     "-o", os.path.join(BIN, "scripts", "matetv-helper.exe"),
     "-lole32", "-loleaut32", "-luuid", "-lsetupapi", "-lcfgmgr32", "-lwlanapi", "-lwbemuuid",
-    "-ldbghelp",
+    "-ldbghelp", "-lwindowscodecs",
     "-static",
 ])
 

@@ -299,11 +299,11 @@ inline void* awaitAsync(void* opRaw, int timeoutMs = 5000) {
   return result;
 }
 
-inline bool awaitU32(void* opRaw, uint32_t* out) {
+inline bool awaitU32(void* opRaw, uint32_t* out, int timeoutMs = 5000) {
   if (!opRaw) return false;
   IAsyncInfoLike* info = nullptr;
   if (FAILED(qI(opRaw, guids().asyncInfo, (void**)&info)) || !info) { rel(opRaw); return false; }
-  int st = awaitPoll(info, 5000);
+  int st = awaitPoll(info, timeoutMs);
   uint32_t value = 0;
   bool ok = false;
   if (st == 1) {

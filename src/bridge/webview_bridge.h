@@ -5,7 +5,7 @@
 //   1. 来源校验：只接受 https://matetv.local/ 主框架发来的消息；
 //   2. 消息转发：页面消息 → ScriptRuntime 的 __onWebMessage；
 //   3. 资源应答：matetv-wallpaper:// 与 matetv-icon:// 自定义协议由宿主策略裁决后应答；
-//   4. 权限最小化：默认拒绝全部 Web 权限，仅放行本机剪贴板读取；
+//   4. 权限最小化：拒绝全部 Web 权限（代码未使用剪贴板读取 API）；
 //   5. 导航状态：页面就绪前缓存 Native → Web 消息，就绪后补发。
 //
 // 最小权限：页面无法直接触达任何系统能力，只能通过 window.desktop 的白名单通道。

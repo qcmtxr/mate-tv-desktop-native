@@ -13,6 +13,7 @@ static bool dbg() { static int v = -1; if (v < 0) v = getenv("MATETV_DEBUG_MEDIA
 #include <map>
 #include <mutex>
 #include <thread>
+#include <wincodec.h>
 
 using namespace smtc_abi;
 
@@ -39,7 +40,22 @@ std::thread g_thread;
 IManagerLike* g_manager = nullptr;
 std::map<std::string, std::string> g_thumbCache;
 std::map<std::string, int> g_thumbTries;
+std::map<std::string, uint64_t> g_thumbRetryAt;  // 封面读取失败后的冷却截止（steady_clock ms）：防止每 500ms 重试挂起流
 std::deque<std::string> g_thumbOrder;
+
+uint64_t steadyMs() {
+  return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// 最近一次成功读取的曲目元数据：异步属性获取超时/失败时沿用，避免把正在播放的曲目
+// 瞬间刷成"正在播放"+空封面；会话完全结束（无会话）时清空，防止跨会话串台。
+std::string g_lastTitle, g_lastArtist, g_lastAlbum, g_lastThumb;
+
+uint64_t thumbHash(const std::string& s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : s) { h ^= c; h *= 1099511628211ULL; }
+  return h;
+}
 
 struct State {
   bool has = false;
@@ -87,6 +103,84 @@ int sessionStatus(ISessionLike* s) {
   return st;
 }
 
+bool thumbFormatHasAlpha(const GUID& fmt) {
+  return IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGRA) || IsEqualGUID(fmt, GUID_WICPixelFormat32bppPBGRA) ||
+         IsEqualGUID(fmt, GUID_WICPixelFormat32bppRGBA) || IsEqualGUID(fmt, GUID_WICPixelFormat32bppPRGBA) ||
+         IsEqualGUID(fmt, GUID_WICPixelFormat64bppBGRA) || IsEqualGUID(fmt, GUID_WICPixelFormat64bppRGBA);
+}
+
+// 把解码出的封面缩到 256x256 以内再编码：UI 封面显示为 160 CSS px（DPR 缩放后约 200 物理 px），
+// 原图几 MB 直转 base64 会产生 5MB+ 单行并导致每次暂停/播放重复跨进程搬运几 MB 字符串。
+// 有 alpha 通道用无损 PNG 保透明底，无 alpha 用 JPEG(quality 0.88) 压到几十 KB。
+bool encodeThumbScaled(const std::vector<uint8_t>& raw, std::string& outMime, std::vector<uint8_t>& outBytes) {
+  IWICImagingFactory* fac = nullptr;
+  IWICStream* src = nullptr;
+  IWICBitmapDecoder* dec = nullptr;
+  IWICBitmapFrameDecode* frame = nullptr;
+  IWICFormatConverter* conv = nullptr;
+  IWICBitmapScaler* scaler = nullptr;
+  IWICBitmapEncoder* enc = nullptr;
+  IWICBitmapFrameEncode* dst = nullptr;
+  IPropertyBag2* props = nullptr;
+  IStream* mem = nullptr;
+  bool ok = false;
+  do {
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, (void**)&fac)) || !fac) break;
+    if (FAILED(fac->CreateStream(&src)) || !src) break;
+    if (FAILED(src->InitializeFromMemory((BYTE*)raw.data(), (DWORD)raw.size()))) break;
+    if (FAILED(fac->CreateDecoderFromStream(src, nullptr, WICDecodeMetadataCacheOnLoad, &dec)) || !dec) break;
+    if (FAILED(dec->GetFrame(0, &frame)) || !frame) break;
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) break;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormatDontCare;
+    frame->GetPixelFormat(&fmt);
+    bool alpha = thumbFormatHasAlpha(fmt);
+    double s = (double)256.0 / (double)std::max(w, h);
+    if (s > 1.0) s = 1.0;
+    UINT tw = (UINT)std::max(1L, (long)std::lround(w * s));
+    UINT th = (UINT)std::max(1L, (long)std::lround(h * s));
+    if (FAILED(fac->CreateFormatConverter(&conv)) || !conv) break;
+    if (FAILED(conv->Initialize(frame, alpha ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR,
+                                WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) break;
+    if (FAILED(fac->CreateBitmapScaler(&scaler)) || !scaler) break;
+    if (FAILED(scaler->Initialize(conv, tw, th, WICBitmapInterpolationModeFant))) break;
+    if (FAILED(fac->CreateEncoder(alpha ? GUID_ContainerFormatPng : GUID_ContainerFormatJpeg, nullptr, &enc)) || !enc) break;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &mem)) || !mem) break;
+    if (FAILED(enc->Initialize(mem, WICBitmapEncoderNoCache))) break;
+    if (FAILED(enc->CreateNewFrame(&dst, &props)) || !dst || !props) break;
+    if (!alpha) {
+      PROPBAG2 bag{}; bag.dwType = PROPBAG2_TYPE_DATA; bag.pstrName = (LPOLESTR)L"ImageQuality";
+      VARIANT vq; VariantInit(&vq); vq.vt = VT_R8; vq.dblVal = 0.88;
+      props->Write(1, &bag, &vq);
+      VariantClear(&vq);
+    }
+    if (FAILED(dst->Initialize(props))) break;
+    if (FAILED(dst->WriteSource(scaler, nullptr))) break;
+    if (FAILED(dst->Commit())) break;
+    if (FAILED(enc->Commit())) break;
+    STATSTG st{};
+    if (FAILED(mem->Stat(&st, STATFLAG_NONAME))) break;
+    uint64_t sz = (uint64_t)st.cbSize.QuadPart;
+    if (sz == 0 || sz > (2ull << 20)) break;
+    outBytes.resize((size_t)sz);
+    LARGE_INTEGER zero{}; ULONG got = 0;
+    if (FAILED(mem->Seek(zero, STREAM_SEEK_SET, nullptr)) || FAILED(mem->Read(outBytes.data(), (ULONG)sz, &got)) || got != (ULONG)sz) break;
+    outMime = alpha ? "image/png" : "image/jpeg";
+    ok = true;
+  } while (0);
+  if (props) props->Release();
+  if (dst) dst->Release();
+  if (enc) enc->Release();
+  if (scaler) scaler->Release();
+  if (conv) conv->Release();
+  if (frame) frame->Release();
+  if (dec) dec->Release();
+  if (src) src->Release();
+  if (fac) fac->Release();
+  if (mem) mem->Release();
+  return ok;
+}
+
 std::string readThumbStream(void* streamRaw) {
   void* inputRaw = nullptr;
   void* rasRaw = nullptr;
@@ -110,20 +204,26 @@ std::string readThumbStream(void* streamRaw) {
   if (FAILED(hr) || !reader) return std::string();
 
   std::vector<uint8_t> out;
-  for (int i = 0; i < 1024; i++) {
+  bool eof = false;
+  bool overflow = false;
+  // 4MB 上限最多 64 次满载读，再多留几次用于读 EOF（got==0）确认完整。
+  for (int i = 0; i < 80; i++) {
     void* op = nullptr;
     HRESULT hrl = reader->LoadAsync(65536, &op);
     DBG("load hr=%08lx op=%p\n", (unsigned long)hrl, op);
-    if (FAILED(hrl) || !op) break;
+    if (FAILED(hrl) || !op) { rel(op); reader->Release(); return std::string(); }
     uint32_t got = 0;
-    bool ok = awaitU32(op, &got);
+    bool ok = awaitU32(op, &got, 1500);
     DBG("await ok=%d got=%u\n", (int)ok, got);
-    if (!ok || got == 0) break;
+    if (!ok) { reader->Release(); return std::string(); }
+    if (got == 0) { eof = true; break; }
     uint32_t len = 0;
     HRESULT hrlen = reader->get_UnconsumedBufferLength(&len);
     DBG("len hr=%08lx len=%u\n", (unsigned long)hrlen, len);
-    if (FAILED(hrlen) || len == 0) break;
-    if (out.size() + len > 4 * 1024 * 1024) break;
+    if (FAILED(hrlen) || len == 0) { reader->Release(); return std::string(); }
+    // 超限直接放弃整张图：原实现 break 后把半截字节当完整图片编码，产生解码失败/半张封面，
+    // 且接近 4MB 截断仍逼近宿主单行上限。
+    if (out.size() + len > (4u * 1024 * 1024)) { overflow = true; break; }
     void* ibufRaw = nullptr;
     HRESULT hrr = reader->ReadBuffer(len, &ibufRaw);
     uint32_t blen = 0, bcap = 0;
@@ -135,36 +235,46 @@ std::string readThumbStream(void* streamRaw) {
       HRESULT hrb = qI(ibufRaw, guids().bufferByteAccess, &baRaw);
       uint8_t* pdata = nullptr;
       HRESULT hrg = (SUCCEEDED(hrb) && baRaw) ? ((IBufferByteAccessLike*)baRaw)->Buffer(&pdata) : E_FAIL;
-      DBG("byteaccess qi=%08lx buf=%p hr=%08lx data=%p\n", (unsigned long)hrb, (void*)baRaw, (unsigned long)hrg, (void*)pdata);
       if (SUCCEEDED(hrg) && pdata && blen > 0) out.insert(out.end(), pdata, pdata + blen);
       rel(baRaw);
-      rel(ibufRaw);
     }
-    DBG("readbuffer hr=%08lx blen=%u bcap=%u\n", (unsigned long)hrr, blen, bcap);
-    if (FAILED(hrr) || blen == 0) break;
+    rel(ibufRaw);
+    if (FAILED(hrr) || blen == 0) { reader->Release(); return std::string(); }
   }
   reader->Release();
-  DBG("out size=%u\n", (unsigned)out.size());
-  if (out.empty()) return std::string();
+  DBG("out size=%u eof=%d overflow=%d\n", (unsigned)out.size(), (int)eof, (int)overflow);
+  if (out.empty() || overflow || !eof) return std::string();
 
-  const char* mime = "image/png";
-  if (out.size() > 2 && out[0] == 0xFF && out[1] == 0xD8) mime = "image/jpeg";
-  else if (out.size() > 2 && out[0] == 0x42 && out[1] == 0x4D) mime = "image/bmp";
-  else if (out.size() > 3 && out[0] == 0x47 && out[1] == 0x49 && out[2] == 0x46) mime = "image/gif";
-  return std::string("data:") + mime + ";base64," + base64Encode(out.data(), out.size());
+  std::string mime;
+  std::vector<uint8_t> scaled;
+  if (encodeThumbScaled(out, mime, scaled) && !scaled.empty()) {
+    return std::string("data:") + mime + ";base64," + base64Encode(scaled.data(), scaled.size());
+  }
+  // WIC 解码/缩放失败时的回退：只对 <=2MB 的完整原图编码（base64 ~2.7MB，远低于宿主 8MB 单行上限）。
+  if (out.size() <= (2u * 1024 * 1024)) {
+    const char* rawMime = "image/png";
+    if (out.size() > 2 && out[0] == 0xFF && out[1] == 0xD8) rawMime = "image/jpeg";
+    else if (out.size() > 2 && out[0] == 0x42 && out[1] == 0x4D) rawMime = "image/bmp";
+    else if (out.size() > 3 && out[0] == 0x47 && out[1] == 0x49 && out[2] == 0x46) rawMime = "image/gif";
+    return std::string("data:") + rawMime + ";base64," + base64Encode(out.data(), out.size());
+  }
+  return std::string();
 }
 
 std::string resolveThumb(IMediaPropsLike* p, const std::string& title, const std::string& artist, const std::string& album) {
   std::string key = title + "|" + artist + "|" + album;
   auto it = g_thumbCache.find(key);
   if (it != g_thumbCache.end()) return it->second;
+  // 失败负缓存冷却：此前失败结果前 6 次完全不缓存，每 500ms 轮询都会重新 OpenReadAsync + LoadAsync，
+  // 一旦播放器流挂起就会反复阻塞 mediaLoop（播放控制命令也在同一线程消费），导致点暂停/切歌长时间无响应。
+  uint64_t now = steadyMs();
+  auto rit = g_thumbRetryAt.find(key);
+  if (rit != g_thumbRetryAt.end() && now < rit->second) return std::string();
   std::string data;
   void* refRaw = nullptr;
   HRESULT hrt = p->get_Thumbnail(&refRaw);
   DBG("thumbnail hr=%08lx ptr=%p\n", (unsigned long)hrt, refRaw);
   if (SUCCEEDED(hrt) && refRaw) {
-    void* cn = nullptr; HRESULT hrcn = ((IInspectableLike*)refRaw)->GetRuntimeClassName(&cn); DBG("thumb class hr=%08lx name=%s\n", (unsigned long)hrcn, takeH(cn).c_str());
-    // Thumbnail is a RandomAccessStreamReference; open it asynchronously to get the actual stream.
     void* refIf = nullptr;
     HRESULT hrqi = qI(refRaw, guids().randomAccessStreamRef, &refIf);
     rel(refRaw);
@@ -175,7 +285,7 @@ std::string resolveThumb(IMediaPropsLike* p, const std::string& title, const std
       rel(refIf);
       DBG("openread hr=%08lx op=%p\n", (unsigned long)hro, op);
       if (SUCCEEDED(hro) && op) {
-        void* streamRaw = awaitAsync(op, 5000);
+        void* streamRaw = awaitAsync(op, 1500);
         DBG("stream ptr=%p\n", streamRaw);
         if (streamRaw) {
           data = readThumbStream(streamRaw);
@@ -184,16 +294,26 @@ std::string resolveThumb(IMediaPropsLike* p, const std::string& title, const std
       }
     }
   }
-  int tries = g_thumbTries.count(key) ? g_thumbTries[key] : 0;
-  if (!data.empty() || tries >= 6) {
+  if (!data.empty()) {
+    g_thumbRetryAt.erase(key);
+    g_thumbTries[key] = 0;
     g_thumbCache[key] = data;
     g_thumbOrder.push_back(key);
     while (g_thumbOrder.size() > 12) {
-      g_thumbCache.erase(g_thumbOrder.front());
+      const std::string& old = g_thumbOrder.front();
+      g_thumbCache.erase(old);
+      g_thumbTries.erase(old);
       g_thumbOrder.pop_front();
     }
   } else {
-    g_thumbTries[key] = tries + 1;
+    g_thumbRetryAt[key] = steadyMs() + 30000;  // 30s 内不重复拉取，到期允许自愈重试一次
+    if (g_thumbRetryAt.size() > 128) {
+      uint64_t tNow = steadyMs();
+      for (auto it = g_thumbRetryAt.begin(); it != g_thumbRetryAt.end();) {
+        if (it->second <= tNow) it = g_thumbRetryAt.erase(it); else ++it;
+      }
+      if (g_thumbRetryAt.size() > 128) g_thumbRetryAt.clear();
+    }
   }
   return data;
 }
@@ -224,18 +344,23 @@ bool fillState(ISessionLike* s, State& st) {
 
   void* op = nullptr;
   if (SUCCEEDED(s->TryGetMediaPropertiesAsync(&op)) && op) {
-    IMediaPropsLike* p = (IMediaPropsLike*)awaitAsync(op, 3000);
+    IMediaPropsLike* p = (IMediaPropsLike*)awaitAsync(op, 1500);
     if (p) {
       void* hTitle = nullptr;
       void* hArtist = nullptr;
       void* hAlbum = nullptr;
-      if (SUCCEEDED(p->get_Title(&hTitle))) st.title = takeH(hTitle);
-      if (SUCCEEDED(p->get_Artist(&hArtist))) st.artist = takeH(hArtist);
-      if (SUCCEEDED(p->get_AlbumTitle(&hAlbum))) st.album = takeH(hAlbum);
-      st.thumb = resolveThumb(p, st.title, st.artist, st.album);
+      if (SUCCEEDED(p->get_Title(&hTitle))) g_lastTitle = takeH(hTitle);
+      if (SUCCEEDED(p->get_Artist(&hArtist))) g_lastArtist = takeH(hArtist);
+      if (SUCCEEDED(p->get_AlbumTitle(&hAlbum))) g_lastAlbum = takeH(hAlbum);
+      g_lastThumb = resolveThumb(p, g_lastTitle, g_lastArtist, g_lastAlbum);
       p->Release();
     }
   }
+  // 属性异步获取超时/失败时沿用上次成功的元数据，不把空曲目推给界面
+  st.title = g_lastTitle;
+  st.artist = g_lastArtist;
+  st.album = g_lastAlbum;
+  st.thumb = g_lastThumb;
   st.has = true;
   return true;
 }
@@ -414,7 +539,7 @@ std::string signature(const State& st) {
   s += sep; s += st.canNext ? '1' : '0';
   s += sep; s += st.canPrev ? '1' : '0';
   s += sep; s += st.canPlayPause ? '1' : '0';
-  s += sep; s += std::to_string(st.thumb.size());
+  s += sep; s += std::to_string(thumbHash(st.thumb));
   return s;
 }
 
@@ -432,9 +557,18 @@ void mediaLoop() {
   }
   if (!apiOk) {
     outLine("{\"has\":false,\"unsupported\":true}");
-    std::unique_lock<std::mutex> lk(g_mu);
-    g_cv.wait(lk, [] { return g_stop.load(); });
-    return;
+    // SMTC 服务可能晚于应用启动就绪（如刚登录 Windows）：周期重试，不再永久停在空态。
+    for (;;) {
+      std::unique_lock<std::mutex> lk(g_mu);
+      g_cv.wait_for(lk, std::chrono::milliseconds(3000), [] { return g_stop.load(); });
+      if (g_stop.load()) return;
+      lk.unlock();
+      if (!api().load() || !guids().init()) continue;
+      HStr cls(L"Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager");
+      IManagerStaticsLike* fac = nullptr;
+      HRESULT hr = api().RoGetActivationFactory(cls.h, guids().statics, (void**)&fac);
+      if (SUCCEEDED(hr) && fac) { fac->Release(); break; }
+    }
   }
 
   std::string lastSig = "?";
@@ -466,6 +600,9 @@ void mediaLoop() {
         if (fillState(s, st)) fillTimeline(s, st);
         rel(s);
       }
+    }
+    if (!st.has) {
+      g_lastTitle.clear(); g_lastArtist.clear(); g_lastAlbum.clear(); g_lastThumb.clear();
     }
 
     int64_t now = (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

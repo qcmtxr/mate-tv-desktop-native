@@ -109,23 +109,13 @@ class WebResHandler : public HandlerBase<ICoreWebView2WebResourceRequestedEventH
   WebViewBridge* owner_;
 };
 
-// ---------- 权限处理器（最小权限） ----------
+// ---------- 权限处理器（最小权限：全部拒绝；代码内无任何 clipboard API 调用） ----------
 const GUID IID_PermH = IID_ICoreWebView2PermissionRequestedEventHandler;
 class PermissionHandler : public HandlerBase<ICoreWebView2PermissionRequestedEventHandler, &IID_PermH> {
  public:
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) override {
     if (!args) return S_OK;
-    COREWEBVIEW2_PERMISSION_KIND kind;
-    args->get_PermissionKind(&kind);
-    LPWSTR uri = nullptr;
-    args->get_Uri(&uri);
-    std::string u = uri ? wideToUtf8(uri) : "";
-    if (uri) CoTaskMemFree(uri);
-    if (u.rfind(kWebOriginPrefix, 0) == 0 && kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ) {
-      args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
-    } else {
-      args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-    }
+    args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
     return S_OK;
   }
 };
@@ -195,11 +185,31 @@ void WebViewBridge::detach() {
   loading_ = true;
 }
 
+// 从 {"kind":"event","channel":"...","payload":...} 提取 channel；非事件或解析失败返回空串。
+static std::string eventChannelOf(const std::string& json) {
+  const std::string tag = "\"channel\":\"";
+  size_t a = json.find(tag);
+  if (a == std::string::npos) return "";
+  a += tag.size();
+  size_t b = json.find('"', a);
+  if (b == std::string::npos || b - a > 64) return "";
+  return json.substr(a, b - a);
+}
+
 void WebViewBridge::postToWeb(const std::string& jsonUtf8) {
   if (!webview_ || loading_) {
-    // 页面加载/重建期间排队，导航完成后补发。队列必须有界：播放进度每秒一条，
-    // 页面若长期加载失败会无界增长。
-    if (pending_.size() >= 256) pending_.erase(pending_.begin());
+    // 页面加载/重建期间排队，导航完成后补发。现有事件均为状态快照或幂等通知
+    // （settings-changed / wallpaper-changed / media-* / icons-ready / apps-updated 等），
+    // 同 channel 只保留最新一条：避免重放过期的连续变更与多份大 payload，队列也不会再被旧进度挤满。
+    const std::string chan = eventChannelOf(jsonUtf8);
+    if (!chan.empty()) {
+      for (auto it = pending_.begin(); it != pending_.end();) {
+        if (eventChannelOf(*it) == chan) it = pending_.erase(it);
+        else ++it;
+      }
+    } else if (pending_.size() >= 256) {
+      pending_.erase(pending_.begin());
+    }
     pending_.push_back(jsonUtf8);
     return;
   }
