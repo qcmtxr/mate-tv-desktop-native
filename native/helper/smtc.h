@@ -6,3 +6,7 @@
 void startMediaThread();
 void sendMediaCommand(const std::string& cmd);
 void stopMediaThread();
+// 播放状态数值 → 对外状态名（自测钩子 statusmap N 与实际取值共用同一份映射）
+std::string mediaStatusName(int status);
+// 诊断：探测 statics 各虚表槽位（确认 RequestAsync 的真实槽位）
+void probeStaticsSlots();

@@ -56,8 +56,8 @@ class WebViewHost {
   // 用户主动恢复（托盘菜单"重新启动界面"）。source 只用于日志区分来源。
   // 清除放弃状态并启动新一轮重建；恢复进行中会拒绝，避免重复点击并发重建。
   void userRetry(const char* source);
-  // 是否应显示原生失败提示：已达重试上限且 WebView 已被销毁（窗口只剩宿主自己）
-  bool failureScreenVisible() const { return policy_.gaveUp && !webview_; }
+  // 是否应显示原生失败提示：已达重试上限或桥接脚本读不出来，且 WebView 已被销毁（窗口只剩宿主自己）
+  bool failureScreenVisible() const { return (policy_.gaveUp || bridgeUnavailable_) && !webview_; }
   // 由宿主脚本（main_host.js 的裸初始化）调用的窗口收发口，用于启动与状态重放
   void onNavigationCompleted(bool success, int webErrorStatus);
   // 渲染层上报的首屏阶段（skeleton / interactive / full）
@@ -119,6 +119,7 @@ class WebViewHost {
   bool shownOnce_ = false;
   bool fallbackArmed_ = false;
   bool closed_ = false;
+  bool bridgeUnavailable_ = false;  // bridge.js 读不出来：界面不可用，等用户从托盘手动重试
   bool gaveUpNotified_ = false;  // 重试上限提示只发一次
   bool failUiPosted_ = false;    // 已排队一次"销毁死控件并露失败提示"，避免重复投递
   std::mutex bootMu_;

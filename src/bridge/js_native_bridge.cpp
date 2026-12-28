@@ -400,26 +400,31 @@ JSValue jsHttpGet(JSContext* c, JSValueConst, int argc, JSValueConst* argv, int,
   JSValue promise = JS_NewPromiseCapability(c, resolving);
   JSValue resolveFn = resolving[0];
   JS_FreeValue(c, resolving[1]);
+  // resolveFn 会被原生回调捕获，生命周期可能比 context 还长（请求还没回来就退出）。
+  // 登记到运行时：关闭时统一释放，否则 JS_FreeRuntime 末尾的断言会失败 → 进程退不出去。
+  const int resolveHandle = self->runtime().holdPendingValue(resolveFn);
 
   // weak_ptr：工作线程可能在运行时析构之后才回调（shutdownHttp 有界等待后会 detach），
   // lock() 失败即放弃，绝不解引用已析构的运行时。
   std::weak_ptr<ScriptRuntime> rtWeak = self->runtime().weak_from_this();
-  self->host().httpGet(url, headers, timeoutMs, maxBytes, proxy, [rtWeak, resolveFn](HttpReply r) mutable {
+  self->host().httpGet(url, headers, timeoutMs, maxBytes, proxy, [rtWeak, resolveFn, resolveHandle](HttpReply r) mutable {
     // 工作线程回调 → 切回 JS 线程再 resolve
     auto rt = rtWeak.lock();
     if (!rt) return;  // 运行时已释放，放弃本次回调
-    rt->postTask([rt, resolveFn, r]() mutable {
+    rt->postTask([rt, resolveFn, resolveHandle, r]() mutable {
       JSContext* cc = rt->ctx();
-      if (!cc) return;  // 运行时已释放，放弃本次回调
+      if (!cc) { rt->forgetPendingValue(resolveHandle); return; }  // 运行时已释放，放弃本次回调
       JSValue obj = JS_NewObject(cc);
       JS_SetPropertyStr(cc, obj, "status", JS_NewInt32(cc, r.status));
       JS_SetPropertyStr(cc, obj, "retryAfter", JS_NewFloat64(cc, r.retryAfter));
       JS_SetPropertyStr(cc, obj, "body", JS_NewStringLen(cc, r.body.data(), r.body.size()));
       JSValue res = JS_Call(cc, resolveFn, JS_UNDEFINED, 1, &obj);
-      if (JS_IsException(res)) rt->reportException(res);
+      // JS_EXCEPTION 仅为标记：必须用 JS_GetException 取出真实异常对象
+      if (JS_IsException(res)) rt->reportException(JS_GetException(cc));
       else JS_FreeValue(cc, res);
       JS_FreeValue(cc, obj);
-      JS_FreeValue(cc, resolveFn);
+      // 释放 resolveFn 并从登记表摘除（登记表拥有这份引用）
+      rt->releasePendingValue(resolveHandle);
     });
   });
   return promise;
@@ -455,20 +460,22 @@ JSValue jsHelperRequest(JSContext* c, JSValueConst, int argc, JSValueConst* argv
   JSValue promise = JS_NewPromiseCapability(c, resolving);
   JSValue resolveFn = resolving[0];
   JS_FreeValue(c, resolving[1]);
+  // 同 httpGet：resolveFn 登记到运行时，避免活过 context 释放
+  const int resolveHandle = self->runtime().holdPendingValue(resolveFn);
 
   std::weak_ptr<ScriptRuntime> rtWeak = self->runtime().weak_from_this();
-  self->host().helperRequest(cmd, timeoutMs, [rtWeak, resolveFn](bool ok, const std::string& result) mutable {
+  self->host().helperRequest(cmd, timeoutMs, [rtWeak, resolveFn, resolveHandle](bool ok, const std::string& result) mutable {
     auto rt = rtWeak.lock();
     if (!rt) return;  // 运行时已释放，放弃本次回调
-    rt->postTask([rt, resolveFn, ok, result]() mutable {
+    rt->postTask([rt, resolveFn, resolveHandle, ok, result]() mutable {
       JSContext* cc = rt->ctx();
-      if (!cc) return;
+      if (!cc) { rt->forgetPendingValue(resolveHandle); return; }
       JSValue v = ok ? JS_NewStringLen(cc, result.c_str(), result.size()) : JS_NULL;
       JSValue res = JS_Call(cc, resolveFn, JS_UNDEFINED, 1, &v);
-      if (JS_IsException(res)) rt->reportException(res);
+      if (JS_IsException(res)) rt->reportException(JS_GetException(cc));
       else JS_FreeValue(cc, res);
       JS_FreeValue(cc, v);
-      JS_FreeValue(cc, resolveFn);
+      rt->releasePendingValue(resolveHandle);
     });
   });
   return promise;

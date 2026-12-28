@@ -67,6 +67,9 @@ bool ScriptRuntime::init(const std::string& appRootUtf8) {
 }
 
 void ScriptRuntime::shutdown() {
+  // WinMain 退出路径会调用两次：显式幂等，避免重复释放（与 HostApp::shutdown 一致）
+  if (shutdownDone_) return;
+  shutdownDone_ = true;
   logLine("[quit] runtime shutdown: begin");
   if (ctx_) {
     {
@@ -75,6 +78,15 @@ void ScriptRuntime::shutdown() {
       timers_.clear();
     }
     if (timerScheduler_) timerScheduler_(0);
+    // 关闭前释放"在途原生回调持有的 JSValue"（promise 的 resolve 函数）：
+    // 它们引用着 context 里的对象，若活过 context 释放，QuickJS 在 JS_FreeRuntime 末尾的
+    // assert(list_empty(gc_obj_list)) 会失败 → 断言框弹出、进程退不出去（GUI 程序看起来像挂死）。
+    // 实测触发条件：退出时仍有在途 HTTP 请求（渲染层的天气/定位请求）。
+    if (!pendingValues_.empty()) {
+      logLine("[quit] runtime shutdown: releasing pending values n=" + std::to_string(pendingValues_.size()));
+      for (auto& pv : pendingValues_) JS_FreeValue(ctx_, pv.value);
+      pendingValues_.clear();
+    }
     delete modules_;
     modules_ = nullptr;
     logLine("[quit] runtime shutdown: freeing context");
@@ -82,7 +94,12 @@ void ScriptRuntime::shutdown() {
     ctx_ = nullptr;
     logLine("[quit] runtime shutdown: context freed");
   }
-  if (rt_) { JS_FreeRuntime(rt_); rt_ = nullptr; }
+  if (rt_) {
+    logLine("[quit] runtime shutdown: freeing runtime");
+    JS_FreeRuntime(rt_);
+    rt_ = nullptr;
+    logLine("[quit] runtime shutdown: runtime freed");
+  }
   logLine("[quit] runtime shutdown: done");
   g_runtime = nullptr;
 }
@@ -151,7 +168,8 @@ void ScriptRuntime::pumpTimers() {
     }
     JSValue r = JS_Call(ctx_, fn, JS_UNDEFINED, 0, nullptr);
     JS_FreeValue(ctx_, fn);
-    if (JS_IsException(r)) reportException(r);
+    // JS_EXCEPTION 只是标记，真实异常对象必须用 JS_GetException 取出，否则日志永远是 "?"
+    if (JS_IsException(r)) reportException(JS_GetException(ctx_));
     else JS_FreeValue(ctx_, r);
     runJobs();
   }
@@ -209,10 +227,49 @@ bool ScriptRuntime::callGlobal(const char* name, int argc, JSValueConst* argv) {
   if (!JS_IsFunction(ctx_, fn)) { JS_FreeValue(ctx_, fn); return false; }
   JSValue r = JS_Call(ctx_, fn, JS_UNDEFINED, argc, argv);
   JS_FreeValue(ctx_, fn);
-  if (JS_IsException(r)) reportException(r);
+  // 同 pumpTimers：先取真实异常对象再上报
+  if (JS_IsException(r)) reportException(JS_GetException(ctx_));
   else JS_FreeValue(ctx_, r);
   runJobs();
   return true;
+}
+
+int ScriptRuntime::holdPendingValue(JSValue v) {
+  if (JS_IsUndefined(v) || JS_IsNull(v)) return 0;
+  int h = nextPendingHandle_++;
+  pendingValues_.push_back(PendingValue{h, v});
+  return h;
+}
+
+void ScriptRuntime::releasePendingValue(int handle) {
+  if (!handle) return;
+  for (size_t i = 0; i < pendingValues_.size(); i++) {
+    if (pendingValues_[i].handle != handle) continue;
+    JSValue v = pendingValues_[i].value;
+    pendingValues_.erase(pendingValues_.begin() + (long)i);
+    if (ctx_) JS_FreeValue(ctx_, v);
+    return;
+  }
+}
+
+void ScriptRuntime::forgetPendingValue(int handle) {
+  if (!handle) return;
+  for (size_t i = 0; i < pendingValues_.size(); i++) {
+    if (pendingValues_[i].handle == handle) {
+      pendingValues_.erase(pendingValues_.begin() + (long)i);
+      return;
+    }
+  }
+}
+
+bool ScriptRuntime::hasGlobalFunction(const char* name) const {
+  if (!ctx_ || !name) return false;
+  JSValue g = JS_GetGlobalObject(ctx_);
+  JSValue v = JS_GetPropertyStr(ctx_, g, name);
+  bool ok = JS_IsFunction(ctx_, v);
+  JS_FreeValue(ctx_, v);
+  JS_FreeValue(ctx_, g);
+  return ok;
 }
 
 void ScriptRuntime::runJobs() {
@@ -231,7 +288,18 @@ void ScriptRuntime::runJobs() {
 }
 
 void ScriptRuntime::reportException(JSValue ex) {
-  if (!ctx_) { JS_FreeValue(ctx_, ex); return; }
+  if (!ctx_) {
+    // ctx 已释放：JS_FreeValue 内部要取 ctx->rt，ctx 为空会直接空指针解引用。
+    // 运行时还在就用 JS_FreeValueRT 释放；连运行时都没了只能丢弃（宁可泄漏也不能崩）。
+    if (rt_) JS_FreeValueRT(rt_, ex);
+    return;
+  }
+  if (JS_IsUndefined(ex) || JS_IsNull(ex)) {
+    // 没有异常对象：JS_GetPropertyStr 会在非对象上再抛一个 TypeError，把上下文搞脏
+    logLine("[js] exception: (no exception object)");
+    JS_FreeValue(ctx_, ex);
+    return;
+  }
   JSValue msgV = JS_GetPropertyStr(ctx_, ex, "message");
   JSValue stk = JS_GetPropertyStr(ctx_, ex, "stack");
   const char* m = JS_ToCString(ctx_, msgV);

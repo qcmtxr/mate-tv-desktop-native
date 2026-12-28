@@ -16,6 +16,19 @@ static bool dbg() { static int v = -1; if (v < 0) v = getenv("MATETV_DEBUG_MEDIA
 
 using namespace smtc_abi;
 
+// 会话播放状态用的是 Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus，
+// 不是 Windows.Media.MediaPlaybackStatus（后者是旧版 SMTC 的另一套枚举，数值完全不同）：
+//   Closed=0  Opened=1  Changing=2  Stopped=3  Playing=4  Paused=5
+// 实测校准（PowerShell 查询真实会话）：
+//   cloudmusic.exe 正在播放时 PlaybackStatus=Playing(4)，暂停时 Paused(5)。
+// 若沿用 MediaPlaybackStatus 的 3/4，会让"正在播放"被判成 paused、"已停止"被判成 playing。
+static constexpr int kStatusClosed = 0;
+static constexpr int kStatusOpened = 1;
+static constexpr int kStatusChanging = 2;
+static constexpr int kStatusStopped = 3;
+static constexpr int kStatusPlaying = 4;
+static constexpr int kStatusPaused = 5;
+
 namespace {
 
 std::mutex g_mu;
@@ -190,8 +203,10 @@ bool fillState(ISessionLike* s, State& st) {
   if (FAILED(s->GetPlaybackInfo((void**)&pi)) || !pi) return false;
   int status = 0;
   pi->get_PlaybackStatus(&status);
-  if (status == 0 || status == 3) { rel(pi); return false; }
-  st.status = status == 4 ? "playing" : status == 5 ? "paused" : status == 2 ? "changing" : "stopped";
+  const std::string name = mediaStatusName(status);
+  // 只有"已关闭"才算没有会话；Playing/Paused/Stopped/Changing 都是有效会话。
+  if (name == "none") { rel(pi); return false; }
+  st.status = (name == "unknown") ? "stopped" : name;
   IPlaybackControlsLike* c = nullptr;
   if (SUCCEEDED(pi->get_Controls((void**)&c)) && c) {
     BOOL b = FALSE;
@@ -246,48 +261,88 @@ void fillTimeline(ISessionLike* s, State& st) {
   st.pos = (int64_t)llround(p);
 }
 
+// 会话优先级：正在播放 > 已暂停 > 停止/切换中 > 已关闭（无效）。
+// 原实现只认 st==4（Paused）：正在播放的会话永远选不中；而循环一旦选中就 break，
+// 后面 GetAt 取出的会话引用没人 Release —— 每轮轮询泄漏一批引用。
+// 诊断：把 statics 的虚表槽位逐个试一遍，打印"调用是否成功 + 异步结果的运行时类名"。
+// 手写 WinRT ABI 最容易错的就是槽位顺序（IInspectable 之后第一个方法不一定是 RequestAsync），
+// 用运行时类名就能确定哪个槽才是我们要的方法。
+void probeStaticsSlotsImpl() {
+  HStr cls(L"Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager");
+  void* stRaw = nullptr;
+  HRESULT hr = api().RoGetActivationFactory(cls.h, guids().statics, &stRaw);
+  DBG("[smtc] statics activate hr=0x%08x ptr=%p\n", (unsigned)hr, stRaw);
+  if (FAILED(hr) || !stRaw) return;
+  for (int slot = 6; slot <= 10; slot++) {
+    void* op = nullptr;
+    void** vt = *(void***)stRaw;
+    HRESULT h = ((HRESULT (WINAPI*)(void**))vt[slot])(&op);
+    DBG("[smtc] slot %d call hr=0x%08x op=%p\n", slot, (unsigned)h, op);
+    if (SUCCEEDED(h) && op) {
+      void* res = awaitAsync(op, 3000);
+      if (res) {
+        void* cn = nullptr;
+        HRESULT hc = ((IInspectableLike*)res)->GetRuntimeClassName(&cn);
+        DBG("[smtc] slot %d result hr=0x%08x class=%s\n", slot, (unsigned)hc, takeH(cn).c_str());
+        rel(res);
+      } else {
+        DBG("[smtc] slot %d result=null\n", slot);
+      }
+    }
+  }
+  ((IInspectableLike*)stRaw)->Release();
+}
+
 ISessionLike* pickSession() {
   if (!g_manager) return nullptr;
   void* curRaw = nullptr;
   void* listRaw = nullptr;
-  g_manager->GetCurrentSession(&curRaw);
-  g_manager->GetSessions(&listRaw);
+  HRESULT hrCur = g_manager->GetCurrentSession(&curRaw);
+  HRESULT hrList = g_manager->GetSessions(&listRaw);
+  DBG("[smtc] current hr=0x%08x ptr=%p | sessions hr=0x%08x ptr=%p\n",
+      (unsigned)hrCur, curRaw, (unsigned)hrList, listRaw);
   ISessionLike* cur = (ISessionLike*)curRaw;
   IVectorViewLike* vec = (IVectorViewLike*)listRaw;
   ISessionLike* pick = nullptr;
+  int pickRank = 0;
 
-  if (cur) {
-    int st = sessionStatus(cur);
-    if (st == 4) pick = cur;
-  }
-  if (!pick && vec) {
+  auto rankOf = [](int st) {
+    switch (st) {
+      case kStatusPlaying: return 4;
+      case kStatusPaused: return 3;
+      case kStatusStopped: return 2;
+      case kStatusChanging: return 1;
+      case kStatusOpened: return 1;
+      default: return 0;
+    }
+  };
+  // cur 与 vec->GetAt 每次都返回一份独立 AddRef 引用，pick 也持有一份；
+  // 即使两处返回同一 COM 指针也是两份独立引用，必须按份释放，不能按指针跳过。
+  auto consider = [&](ISessionLike* s) {
+    if (!s) return;
+    int r = rankOf(sessionStatus(s));
+    if (r > pickRank) {
+      if (pick) rel(pick);
+      pick = s;
+      pickRank = r;
+    } else {
+      rel(s);
+    }
+  };
+
+  if (cur) consider(cur);
+  if (vec) {
     uint32_t n = 0;
     vec->get_Size(&n);
-    for (uint32_t i = 0; i < n && !pick; i++) {
+    DBG("[smtc] session count=%u\n", (unsigned)n);
+    for (uint32_t i = 0; i < n; i++) {
       void* sRaw = nullptr;
-      if (SUCCEEDED(vec->GetAt(i, &sRaw)) && sRaw) {
-        if (sessionStatus((ISessionLike*)sRaw) == 4) pick = (ISessionLike*)sRaw;
-        else rel(sRaw);
-      }
+      HRESULT hrAt = vec->GetAt(i, &sRaw);
+      DBG("[smtc] session[%u] hr=0x%08x ptr=%p status=%d\n", (unsigned)i, (unsigned)hrAt, sRaw,
+          sRaw ? sessionStatus((ISessionLike*)sRaw) : -1);
+      if (SUCCEEDED(hrAt) && sRaw) consider((ISessionLike*)sRaw);
     }
   }
-  if (!pick && cur) {
-    int st = sessionStatus(cur);
-    if (st == 2 || st == 5) pick = cur;
-  }
-  if (!pick && vec) {
-    uint32_t n = 0;
-    vec->get_Size(&n);
-    for (uint32_t i = 0; i < n && !pick; i++) {
-      void* sRaw = nullptr;
-      if (SUCCEEDED(vec->GetAt(i, &sRaw)) && sRaw) {
-        int st = sessionStatus((ISessionLike*)sRaw);
-        if (st == 2 || st == 5) pick = (ISessionLike*)sRaw;
-        else rel(sRaw);
-      }
-    }
-  }
-  if (cur && pick != cur) rel(cur);
   if (vec) rel(vec);
   return pick;
 }
@@ -311,7 +366,7 @@ void invokeAction(const std::string& cmd) {
     HRESULT hr = E_FAIL;
     if (cmd == "toggle") {
       if (canToggle) hr = s->TryTogglePlayPauseAsync(&op);
-      else if (status == 4 && canPause) hr = s->TryPauseAsync(&op);
+      else if (status == kStatusPlaying && canPause) hr = s->TryPauseAsync(&op);
       else if (canPlay) hr = s->TryPlayAsync(&op);
     } else if (cmd == "play") {
       if (canPlay) hr = s->TryPlayAsync(&op);
@@ -439,6 +494,24 @@ void mediaLoop() {
 }
 
 }  // namespace
+
+// 播放状态数值 → 对外状态名。导出到匿名 namespace 之外，自测钩子（statusmap N）与
+// 实际取值（fillState）共用同一份映射，避免两处定义漂移。
+std::string mediaStatusName(int status) {
+  switch (status) {
+    case kStatusClosed: return "none";
+    // Opened＝会话已建立但尚未开始播放，按中性 stopped 处理，不冒充 paused（避免误亮暂停点）
+    case kStatusOpened: return "stopped";
+    case kStatusChanging: return "changing";
+    case kStatusStopped: return "stopped";
+    case kStatusPlaying: return "playing";
+    case kStatusPaused: return "paused";
+    default: return "unknown";
+  }
+}
+
+// 导出包装：实现放在匿名 namespace 内（要用 awaitAsync/takeH 等内部工具），对外只暴露入口。
+void probeStaticsSlots() { probeStaticsSlotsImpl(); }
 
 void startMediaThread() {
   g_stop.store(false);

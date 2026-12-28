@@ -17,7 +17,7 @@ const { createHelper } = R('helper');
 const { createUpdate } = R('update');
 
 const N = globalThis.__native;
-const APP_VERSION = '0.2.5';
+const APP_VERSION = '0.2.6';
 const ALLOWED_URI_SCHEMES = ['ms-settings:'];
 const ICON_SCHEME = 'matetv-icon';
 const WALLPAPER_SCHEME = 'matetv-wallpaper';
@@ -189,26 +189,40 @@ function installPresetWallpapers() {
   const src = path.join(APP_ROOT_FS, 'assets', 'wallpapers');
   const dst = presetWallpaperDir();
   try { fsMod.mkdirSync(dst, { recursive: true }); } catch (e) { console.error('[wallpaper] preset dir failed', e.message); return; }
+  // 启动关键路径上只拷"当前要用的那一张"：其余预设在用户第一次打开壁纸列表时按需补齐。
+  // 原实现无条件全拷 5 张（~10MB），实测占首启同步段 20~40ms，而启动只需要默认那一张。
+  const def = WALLPAPER_PRESETS[0];
+  const defTarget = path.join(dst, def.file);
+  if (!fsMod.existsSync(defTarget)) {
+    try { fsMod.copyFileSync(path.join(src, def.file), defTarget); }
+    catch (e) { console.warn('[wallpaper] preset copy failed', def.id, e.message); }
+  }
+  if (!process.env.SMOKE_TEST && !config.wallpaper) {
+    if (fsMod.existsSync(defTarget)) { config.wallpaper = defTarget; saveConfig(config); }
+  }
+}
+// 其余预设按需补齐：调用方保证"先拷后用"（壁纸列表 / 选中预设），
+// 这样启动路径上不再为暂时用不到的壁纸付拷贝成本。
+function ensurePresetWallpapers() {
+  const src = path.join(APP_ROOT_FS, 'assets', 'wallpapers');
+  const dst = presetWallpaperDir();
   for (const p of WALLPAPER_PRESETS) {
     const target = path.join(dst, p.file);
     if (fsMod.existsSync(target)) continue;
     try { fsMod.copyFileSync(path.join(src, p.file), target); }
     catch (e) { console.warn('[wallpaper] preset copy failed', p.id, e.message); }
   }
-  if (!process.env.SMOKE_TEST && !config.wallpaper) {
-    const first = presetPath(WALLPAPER_PRESETS[0]);
-    if (fsMod.existsSync(first)) { config.wallpaper = first; saveConfig(config); }
-  }
 }
-safeHandle('get-wallpaper-presets', () => WALLPAPER_PRESETS.map((p) => {
+safeHandle('get-wallpaper-presets', () => { ensurePresetWallpapers(); return WALLPAPER_PRESETS.map((p) => {
   const pth = presetPath(p);
   if (!fsMod.existsSync(pth)) return null;
   const st = fsMod.statSync(pth);
   return { id: p.id, name: p.name, path: pth, url: `${WALLPAPER_SCHEME}://wp/?p=${encodeURIComponent(pth)}&v=${st.mtimeMs}` };
-}).filter(Boolean));
+}).filter(Boolean); });
 safeHandle('set-wallpaper-preset', (_e, id) => {
   const p = WALLPAPER_PRESETS.find((x) => x.id === id);
   if (!p) return false;
+  ensurePresetWallpapers();
   const pth = presetPath(p);
   if (!fsMod.existsSync(pth)) return false;
   config.wallpaper = pth;
@@ -550,7 +564,7 @@ globalThis.__startHostApp = () => {
   media.start();
   lap('end');
   console.log('[host] MateTV C++20 host started; apps ready');
-  // 测试探针：MATE_VERIFY_UPDATE_CMD=1 时启动后触发一次检查更新，把结果写入日志（含是否自动拉起加速器）
+  // 测试探针：MATE_VERIFY_UPDATE_CMD=1 时启动后触发一次检查更新，把结果写入日志
   if (N.getEnv('MATE_VERIFY_UPDATE_CMD') === '1') {
     setTimeout(() => {
       try {

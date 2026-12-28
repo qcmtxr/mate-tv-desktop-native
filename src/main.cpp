@@ -9,6 +9,7 @@
 //
 // 本文件只负责"装配"：创建各层对象、注入依赖、启动与按序释放。
 #include "common/common.h"
+#include "common/fs_util.h"
 #include "common/protocol.h"
 #include "host/host_app.h"
 #include "bridge/bridge.h"
@@ -23,23 +24,19 @@ using namespace mt;
 namespace {
 
 // 宿主端业务 JS 的加载顺序：先垫片（NodeCompatibility），再组合根。
-const char* kPreludePath = "\\js\\nodecompat\\prelude.js";
-const char* kMainHostPath = "\\js\\main_host.js";
+const wchar_t* kPreludePath = L"\\js\\nodecompat\\prelude.js";
+const wchar_t* kMainHostPath = L"\\js\\main_host.js";
 
 // 以函数作用域求值宿主脚本，避免污染全局词法环境（与旧实现一致）。
-bool evalScriptFile(ScriptRuntime& runtime, const std::string& path) {
-  FILE* f = fopen(path.c_str(), "rb");
-  if (!f) {
-    logLine("[boot] missing file " + path);
+// 必须按宽字符读文件：安装路径含中文时，fopen 的窄字符路径会被当成 ANSI 解释而打不开。
+bool evalScriptFile(ScriptRuntime& runtime, const std::wstring& path) {
+  std::string code;
+  if (!readTextFile(path, code)) {
+    logLine("[boot] missing file " + wideToUtf8(path));
     return false;
   }
-  fseek(f, 0, SEEK_END);
-  long sz = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  std::string code(sz > 0 ? sz : 0, '\0');
-  if (sz > 0) fread(code.data(), 1, (size_t)sz, f);
-  fclose(f);
-  runtime.evalStr("(function(){\n" + code + "\n}).call(globalThis);\n//# sourceURL=" + path, path);
+  const std::string pathUtf8 = wideToUtf8(path);
+  runtime.evalStr("(function(){\n" + code + "\n}).call(globalThis);\n//# sourceURL=" + pathUtf8, pathUtf8);
   return true;
 }
 
@@ -134,12 +131,33 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     return 1;
   }
   bootMark("host_startup_done");
+  // 宿主脚本读不出来时界面必然不可用：提示后按启动失败退出，绝不静默进入消息循环
+  auto failBoot = [&](const wchar_t* reason, const std::wstring& detail) -> int {
+    logLine("[boot] cannot boot: " + wideToUtf8(reason) +
+                       (detail.empty() ? "" : ": " + wideToUtf8(detail)));
+    MessageBoxW(nullptr,
+                (std::wstring(L"MateTV 启动失败：") + reason +
+                 L"。\n请确认安装目录完整后重试。").c_str(),
+                L"MateTV Desktop", MB_ICONERROR | MB_OK);
+    bridge.detachWebView();
+    host.shutdown();
+    runtime.shutdown();
+    if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    CoUninitialize();
+    return 1;
+  };
   // ---- 宿主端脚本：垫片 → 组合根 ----
-  evalScriptFile(runtime, appRootUtf8 + kPreludePath);
+  if (!evalScriptFile(runtime, appRootW + kPreludePath))
+    return failBoot(L"无法读取宿主脚本（运行时垫片 prelude.js）", appRootW + kPreludePath);
   bootMark("prelude_done");
   runtime.evalStr("globalThis.__appRoot = \"" + toForwardSlashes(appRootUtf8) + "\";", "<boot>");
-  evalScriptFile(runtime, appRootUtf8 + kMainHostPath);
+  if (!evalScriptFile(runtime, appRootW + kMainHostPath))
+    return failBoot(L"无法读取宿主脚本（组合根 main_host.js）", appRootW + kMainHostPath);
   bootMark("mainhost_done");
+  // 启动入口自检：脚本读到了但执行时抛异常时 evalStr 只记日志、不返回失败，
+  // 若不检查就会静默进入消息循环 —— 窗口一直空白且没有任何提示。
+  if (!runtime.hasGlobalFunction("__startHostApp"))
+    return failBoot(L"宿主脚本未能正常初始化（缺少启动入口 __startHostApp）", L"");
   // 同步执行组合根：内部还有 preset 壁纸解码、全屏、scanApps、media.start 等同步初始化。
   // 这段时间消息循环未运行 → WebView2 的就绪回调无法派发（是 +24ms → +720ms 的主要嫌疑）
   bootMark("start_call_begin");

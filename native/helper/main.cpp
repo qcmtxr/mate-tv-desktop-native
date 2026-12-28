@@ -59,13 +59,16 @@ static void dumpStackFrame(FILE* f, HANDLE proc, HANDLE thread, CONTEXT* ctx, ui
 static LONG WINAPI crashReport(EXCEPTION_POINTERS* ep) {
   const char* lad = getenv("LOCALAPPDATA");
   std::string path = (lad ? std::string(lad) + "\\MateTVDesktop" : ".") + std::string("\\helper-crash.log");
-  FILE* f = fopen(path.c_str(), "ab");
+  // 覆盖写：只保留最后一次崩溃现场，带本地时间，避免过期记录误导排查
+  FILE* f = fopen(path.c_str(), "wb");
   if (f) {
     HMODULE base = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        (LPCWSTR)&crashReport, &base);
     uintptr_t modBase = (uintptr_t)base;
-    fprintf(f, "=== crash code=%08lx ea=%p rip=%p rip_off=0x%llx base=%p\n",
+    SYSTEMTIME st; GetLocalTime(&st);
+    fprintf(f, "=== %04d-%02d-%02d %02d:%02d:%02d crash code=%08lx ea=%p rip=%p rip_off=0x%llx base=%p\n",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
             (unsigned long)ep->ExceptionRecord->ExceptionCode,
             ep->ExceptionRecord->ExceptionAddress,
             (void*)ep->ContextRecord->Rip,
@@ -154,6 +157,17 @@ int main() {
         (isNet ? qNet : isBri ? qBri : qControl).push_back(j);
       }
       qCv.notify_all();
+      continue;
+    }
+    // 自测钩子：statusmap N —— 打印播放状态数值对应的对外状态名（与实际取值共用同一份映射）。
+    // 没有真实媒体会话时也能验证状态语义对不对（Windows.Media.MediaPlaybackStatus: 0..4）。
+    if (line == "staticsprobe") {
+      probeStaticsSlots();
+      continue;
+    }
+    if (line.rfind("statusmap ", 0) == 0) {
+      int n = atoi(line.c_str() + 10);
+      outLine(std::string("statusmap ") + std::to_string(n) + " " + mediaStatusName(n));
       continue;
     }
     if (line == "toggle" || line == "play" || line == "pause" || line == "next" || line == "prev") {

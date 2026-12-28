@@ -55,6 +55,14 @@ bool NativeHelper::startLocked() {
   // 助手进程退出后旧 reader 线程已结束但可能尚未 join：
   // joinable 状态下对 std::thread 做 move 赋值会触发 std::terminate，必须先 join。
   if (reader_.joinable()) reader_.join();
+  // 旧进程的三个句柄在 spawn() 中被直接覆盖会泄漏（实测每次重启 +3 个句柄）。
+  // reader 已 join，此时不会再用旧 hStdout_，可安全关闭上一轮残留。
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (hStdin_) { CloseHandle(hStdin_); hStdin_ = nullptr; }
+    if (hStdout_) { CloseHandle(hStdout_); hStdout_ = nullptr; }
+    if (hProcess_) { CloseHandle(hProcess_); hProcess_ = nullptr; }
+  }
   reader_ = std::thread([this] { readerLoop(); });
   if (!watchdog_.joinable()) watchdog_ = std::thread([this] { watchdogLoop(); });
   return true;

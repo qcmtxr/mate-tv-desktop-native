@@ -146,6 +146,7 @@ class HostApp : public HostServices {
   bool quitting_ = false;
   bool quitMessagePosted_ = false;
   bool failScreenLogged_ = false;  // 失败提示绘制日志只记一次
+  bool shutdownDone_ = false;      // shutdown 幂等：析构函数与退出路径都会调用
 };
 
 } // namespace mt

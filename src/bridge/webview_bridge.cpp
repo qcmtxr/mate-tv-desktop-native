@@ -304,7 +304,8 @@ void WebViewBridge::onResourceRequested(ICoreWebView2WebResourceRequestedEventAr
   std::string contentRange;
 
   Ptr<ICoreWebView2HttpRequestHeaders> rh;
-  if (SUCCEEDED(req->get_Headers(rh.put())) && rh) {
+  // 空文件不解析 Range：否则 total-1 下溢，并会向 WebView 承诺 1 字节却无数据可读
+  if (total > 0 && SUCCEEDED(req->get_Headers(rh.put())) && rh) {
     LPWSTR rangeVal = nullptr;
     if (SUCCEEDED(rh->GetHeader(L"Range", &rangeVal)) && rangeVal) {
       std::string rv = wideToUtf8(rangeVal);
@@ -312,8 +313,17 @@ void WebViewBridge::onResourceRequested(ICoreWebView2WebResourceRequestedEventAr
         std::string spec = rv.substr(6);
         size_t dash = spec.find('-');
         if (dash != std::string::npos) {
-          uint64_t s = (uint64_t)_strtoui64(spec.substr(0, dash).c_str(), nullptr, 10);
-          uint64_t e = (dash + 1 < spec.size()) ? (uint64_t)_strtoui64(spec.substr(dash + 1).c_str(), nullptr, 10) : (total - 1);
+          uint64_t s = (dash > 0) ? (uint64_t)_strtoui64(spec.substr(0, dash).c_str(), nullptr, 10) : 0;
+          uint64_t e = total - 1;
+          if (dash == 0) { // 后缀范围 bytes=-N：取末尾 N 字节
+            uint64_t n = (uint64_t)_strtoui64(spec.substr(1).c_str(), nullptr, 10);
+            if (n > 0) s = (n >= total) ? 0 : (total - n);
+          } else if (dash + 1 < spec.size()) {
+            e = (uint64_t)_strtoui64(spec.substr(dash + 1).c_str(), nullptr, 10);
+          }
+          // 浏览器（尤其视频 Range 探测）常给超出文件长度的 e，必须夹到 total-1，
+          // 否则 Content-Range 越界且 FileRangeStream 承诺的字节数远大于实际文件。
+          if (e >= total) e = total - 1;
           if (s <= e && s < total) {
             rangeStart = s;
             rangeEnd = e;
@@ -327,7 +337,6 @@ void WebViewBridge::onResourceRequested(ICoreWebView2WebResourceRequestedEventAr
   }
 
   uint64_t len = rangeEnd >= rangeStart ? (rangeEnd - rangeStart + 1) : 0;
-  if (len == 0) len = 1;
   auto* stream = new FileRangeStream(utf8ToWide(file), rangeStart, len);
   std::string headers = "Content-Type: " + (contentType.empty() ? "application/octet-stream" : contentType) +
                         "\r\nAccept-Ranges: bytes\r\nCache-Control: " + cacheControl;

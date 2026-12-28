@@ -1,5 +1,6 @@
 #include "webview_host.h"
 #include "../bridge/webview_bridge.h"
+#include "../common/fs_util.h"
 #include "../common/protocol.h"
 
 #include <cstdlib>
@@ -638,19 +639,32 @@ void WebViewHost::attachHandlersAndNavigate(uint64_t gen) {
   webview_->add_ProcessFailed(new ProcFailed(this, gen), &tok);
 
   // 注入 Web 层桥接脚本（window.desktop 白名单通道）
-  std::string bridgePath = wideToUtf8(appRootW_) + "\\js\\bridge.js";
-  FILE* f = fopen(bridgePath.c_str(), "rb");
-  if (f) {
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    std::string code(sz > 0 ? sz : 0, '\0');
-    if (sz > 0) fread(code.data(), 1, (size_t)sz, f);
-    fclose(f);
+  // 宽字符读取：安装路径含中文时，fopen 的窄字符路径会被当成 ANSI 解释而打不开。
+  std::wstring bridgePath = appRootW_ + L"\\js\\bridge.js";
+  std::string code;
+  if (readTextFile(bridgePath, code)) {
     std::wstring wcode = utf8ToWide(code);
     webview_->AddScriptToExecuteOnDocumentCreated(wcode.c_str(), nullptr);
   } else {
-    logLine("[webview] bridge.js missing!");
+    // 桥接脚本读不出来 → 页面拿不到 window.desktop，界面必然不可用。
+    logLine("[webview] bridge.js load failed: " + wideToUtf8(bridgePath));
+    if (policy_.rebuilds == 0 && !shownOnce_) {
+      // 首次创建就缺脚本 = 安装目录不完整：提示后退出，不留"能开窗但界面不可用"的死界面
+      MessageBoxW(hwnd_, L"MateTV 启动失败：无法读取 js\\bridge.js。\n请确认安装目录完整后重试。",
+                  L"MateTV Desktop", MB_ICONERROR | MB_OK);
+      if (quitHandler_) quitHandler_();
+      return;
+    }
+    // 重建路径：不能因为一次读失败就把整个应用带走（文件被占用、被安全软件隔离、
+    // 正在被更新覆盖都会触发这种读失败）。标记为不可用 → 回到消息循环销毁半成品控件，
+    // 露出宿主原生失败提示，等用户从托盘「重新启动界面」重试（重试会重新读一次 bridge.js）。
+    bridgeUnavailable_ = true;
+    recovery::abortRebuild(policy_);
+    logRecovery("bridge.js unreadable during rebuild: abort rebuild, keep app alive");
+    if (!hwnd_ || !PostMessageW(hwnd_, WM_MT_WEBVIEW_REBUILD, 0, 0)) {
+      logRecovery("cannot post rebuild message for bridge failure");
+    }
+    return;
   }
 
   if (policy_.rebuilds > 0) {
@@ -730,7 +744,10 @@ void WebViewHost::userRetry(const char* source) {
     logRecovery("user retry ignored from " + src + ": rebuild already in progress");
     return;
   }
-  if (!policy_.gaveUp && webview_) {
+  // 桥接脚本曾读不出来：必须重建控件才能重新注入（单纯刷新不会重读脚本）
+  const bool needRebuild = bridgeUnavailable_;
+  bridgeUnavailable_ = false;
+  if (!policy_.gaveUp && webview_ && !needRebuild) {
     // 界面正常时的"重新启动界面"按刷新处理：菜单项在任何状态都有确定行为，点了不会没反应
     logRecovery("user retry from " + src + ": webview healthy, reload page");
     webview_->Navigate(kWebIndexUrl);
@@ -761,6 +778,14 @@ void WebViewHost::performRebuild() {
   if (policy_.gaveUp) {
     // 已放弃自动恢复：只销毁失效控件，让窗口露出宿主绘制的原生提示（不重建环境）
     logRecovery("retry limit reached: tearing down dead webview for native failure screen");
+    teardownWebView();
+    notifyRecoveryUi();
+    return;
+  }
+  if (bridgeUnavailable_) {
+    // 桥接脚本读不出来 → 本次重建注定失败：销毁半成品控件，露出宿主原生失败提示。
+    // 不再自动重试（文件读不出来重试也没用），等用户从托盘「重新启动界面」手动重试。
+    logRecovery("rebuild aborted: bridge.js unreadable, showing native failure screen");
     teardownWebView();
     notifyRecoveryUi();
     return;
@@ -837,6 +862,8 @@ void WebViewHost::notifyRecoveryUi() {
 }
 
 void WebViewHost::close() {
+  // 关闭幂等：WM_MT_QUIT 与 HostApp::shutdown 都会走到这里，重复拆除会复用已释放对象
+  if (closed_) return;
   // 启动中退出：此后到达的骨架信号与超时兜底都不再显示窗口
   closed_ = true;
   // 用户主动关闭后，任何在途的故障事件与异步回调都必须失效，且不得再重建窗口内容

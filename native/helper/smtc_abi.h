@@ -90,10 +90,15 @@ struct IAsyncInfoLike : IInspectableLike {
   virtual HRESULT Close() = 0;
 };
 
-// IAsyncOperation<T> : IAsyncInfo —— IAsyncInfo 的 5 个方法占槽 6..10，
-// put_Completed/get_Completed/GetResults 在槽 11..13（此前错位导致 GetResults
-// 落在 get_ErrorCode 上：成功时恒返回 nullptr，失败时返回垃圾指针并崩溃）。
-struct IAsyncOpLike : IAsyncInfoLike {
+// IAsyncOperation<T> 的 ABI 继承 IInspectable，**不是** IAsyncInfo：
+// 槽 6/7/8 = put_Completed / get_Completed / GetResults（对照 windows.foundation.h 里
+// IAsyncAction 的定义：put_Completed/get_Completed/GetResults 紧跟 6 个 IInspectable 槽）。
+// IAsyncInfo（get_Id/get_Status/get_ErrorCode/Cancel/Close）是另一个接口，必须
+// QueryInterface 单独取（见 awaitAsync：qI(op, guids().asyncInfo, &info)）。
+// 旧定义把这三个方法接在 IAsyncInfo 之后（槽 11..13），实际 vtable 只有 9 槽，
+// 调用越界到不存在的槽位：GetResults 返回值恒为垃圾指针 → 所有 awaitAsync 都拿不到结果，
+// 助手因此永远建不出 SessionManager，音乐卡片一直停在空态。
+struct IAsyncOpLike : IInspectableLike {
   virtual HRESULT put_Completed(void*) = 0;
   virtual HRESULT get_Completed(void**) = 0;
   virtual HRESULT GetResults(void* out) = 0;
@@ -262,16 +267,18 @@ struct HStr {
   HStr& operator=(const HStr&) = delete;
 };
 
-// AsyncStatus：0=Canceled, 1=Completed, 2=Error, 3=Started。
+// AsyncStatus：Started=0, Completed=1, Canceled=2, Error=3（windows.foundation.h / asyncinfo.h）。
+// 旧实现按 "3=Started" 判断：操作刚创建时 status=0（Started）会被当成"已结束"直接 break，
+// GetResults 一次都不会被调用 —— 于是 awaitAsync 恒返回 nullptr（音乐卡片永远空态）。
 inline int awaitPoll(IAsyncInfoLike* info, int timeoutMs) {
   int st = 0;
   ULONGLONG deadline = (ULONGLONG)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + (ULONGLONG)timeoutMs;
   for (;;) {
     info->get_Status(&st);
-    if (st != 3) break;  // Started 之外都视为结束态
+    if (st != 0) break;  // Started 之外都视为结束态
     if ((ULONGLONG)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() > deadline) {
       info->Cancel();
-      st = 0;
+      st = 2;  // Canceled
       break;
     }
     Sleep(2);

@@ -2395,16 +2395,16 @@ $('#set-check-update').addEventListener('click', async (e) => {
     btn.textContent = '发现新版';
     showConfirm(e.clientX, e.clientY, {
       title: '发现新版本 v' + r.latest,
-      desc: '当前 v' + r.current + '，前往 GitHub 下载安装包覆盖升级' + (r.viaLocalProxy ? '（已通过本机已开启的加速器联网）' : ''),
+      desc: '当前 v' + r.current + '，前往 GitHub 下载安装包覆盖升级',
       ok: '前往下载',
       fn: () => window.desktop.openReleasePage(),
     });
   } else if (r && r.ok) {
     btn.textContent = '已是最新';
-    toast('当前已是最新版本 v' + r.current + (r.viaLocalProxy ? '（已通过本机加速器）' : ''));
+    toast('当前已是最新版本 v' + r.current);
   } else {
     btn.textContent = '重试';
-    toast('检查更新失败，请自行开启加速器后重试');
+    toast('检查更新失败，请稍后重试');
   }
 });
 $('#set-pick-wall').addEventListener('click', () => window.desktop.pickWallpaper());

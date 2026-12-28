@@ -156,7 +156,7 @@ function scoreNeteaseSong(song, track) {
 }
 
 function createLyrics({ safeHandle, getConfig, version }) {
-  const userAgent = `MateTV-Desktop/${version || '0.1.7'} (Electron desktop launcher)`;
+  const userAgent = `MateTV-Desktop/${version || '0.1.7'}`;
   const smoke = !!process.env.SMOKE_TEST;
   const cache = new Map(); // key -> { synced, plain }（含负缓存）
   const inflight = new Map(); // key -> Promise

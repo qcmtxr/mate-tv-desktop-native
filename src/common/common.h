@@ -36,11 +36,22 @@ inline std::wstring toLowerW(std::wstring s) {
   return s;
 }
 
-inline std::string envStr(const char* name) {
+// ANSI 版本：只给日志系统自身用（CreateDirectoryA / fopen 需要 ANSI 路径字节），
+// 不要把返回值交给 JS。
+inline std::string envStrAnsi(const char* name) {
   char buf[2048];
   DWORD n = GetEnvironmentVariableA(name, buf, (DWORD)sizeof(buf));
   if (!n || n >= sizeof(buf)) return "";
   return std::string(buf, n);
+}
+
+// 环境变量按 UTF-16 读取再转 UTF-8：GetEnvironmentVariableA 返回的是 ANSI 字节，
+// 直接交给 JS 时，非 ASCII 内容（中文用户名/路径）会被当作 UTF-8 解析成乱码。
+inline std::string envStr(const char* name) {
+  wchar_t buf[2048];
+  DWORD n = GetEnvironmentVariableW(utf8ToWide(name).c_str(), buf, 2048);
+  if (!n || n >= 2048) return "";
+  return wideToUtf8(std::wstring(buf, n));
 }
 
 inline uint64_t nowMs() {
@@ -61,7 +72,7 @@ inline void logLine(const std::string& line) {
   std::lock_guard<std::mutex> lk(mu);
   static FILE* fp = [] {
     char p[MAX_PATH];
-    std::string dir = envStr("LOCALAPPDATA");
+    std::string dir = envStrAnsi("LOCALAPPDATA");
     if (dir.empty()) dir = ".";
     else dir += "\\MateTVDesktop";
     CreateDirectoryA(dir.c_str(), nullptr);

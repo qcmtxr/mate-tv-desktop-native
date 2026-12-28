@@ -55,7 +55,7 @@ MateTV Desktop 是一款 Windows 桌面美化应用：把整屏当作壁纸层�
 | 脚本运行时 | QuickJS（vendored 于 `third_party/quickjs`，含 libregexp / libunicode / dtoa） | 单线程、单 context；自研 `node_compat` 兼容层 |
 | 渲染 | WebView2（Evergreen Runtime，SDK vendored 于 `third_party/webview2`） | `WebView2Loader.dll` 195KB 随包分发 |
 | 媒体 | 自研 `matetv-helper.exe`（2.89MB） | SMTC 会话 + 系统信息（音量/亮度/蓝牙/WiFi），JSON lines over stdio |
-| 网络 | 宿主 WinHTTP（系统库），`NO_PROXY` 直连；渲染层离线（CSP `connect-src 'none'`） | 工作线程 + 回调切回 JS 线程；检查更新直连失败且用户已自行开启加速器时经其本机端口重试（不拉起进程） |
+| 网络 | 宿主 WinHTTP（系统库），`NO_PROXY` 直连；渲染层离线（CSP `connect-src 'none'`） | 工作线程 + 回调切回 JS 线程；检查更新纯直连、失败静默返回 |
 | 构建 | `scripts/build.py`（g++ 直编 + 资源准备），`scripts/prepare_js.py` 生成 `bin/js` | 项目为 git 仓库（2026-12-24 起纳入版本控制） |
 
 第三方只有 QuickJS 与 WebView2 SDK，没有包管理器依赖，没有 npm 生态参与运行时。
@@ -177,8 +177,8 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 ### 6.7 网络层
 - 网络策略（2026-12-25 重做，单机离线优先）：
   - 渲染层彻底离线：`index.html` CSP `connect-src 'none'`，页面内不再有 `fetch`；天气/定位等只读 JSON 请求经 bridge `window.desktop.httpGet(url, timeout)` → 宿主 `http-get` 白名单（仅 `api.open-meteo.com` / `api.bigdatacloud.net` / `get.geojs.io` / `api.ipapi.is`，仅 HTTPS GET，256KB / 10s 上限）。
-  - 宿主 HTTP：`WinHttpOpen` 一律 `WINHTTP_ACCESS_TYPE_NO_PROXY`（直连），**不使用 `DEFAULT_PROXY`，不读也不依赖系统代理**；`httpGet(..., proxy, cb)` 仅在调用方显式传入本机加速器代理（如 `http://127.0.0.1:7897`）时对当次请求用 `NAMED_PROXY`。歌词、更新检查、渲染层代理请求全部走此入口。
-  - 检查更新（`origin_main/update.js`）：先直连 `api.github.com`（4s）；失败（status 0/403/5xx）时读取 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\clash-verge.yaml` 的 `mixed-port`（默认 7897），仅当**用户已自行开启**加速器、该本机端口可连时，对本次 API 请求显式走 `http://127.0.0.1:<port>` 代理重试一次（5s）；仍失败返回 `ok:false, needAccelerator:true`，UI 提示「检查更新失败，请自行开启加速器后重试」。**不启动任何进程、不查找/拉起加速器、不改系统代理**。返回带 `viaLocalProxy`（空 / `local:<port>`），成功提示注明是否经本机加速器。
+  - 宿主 HTTP：`WinHttpOpen` 一律 `WINHTTP_ACCESS_TYPE_NO_PROXY`（直连），**不使用 `DEFAULT_PROXY`，不读也不依赖系统代理**；`httpGet(..., proxy, cb)` 仅在调用方显式传入代理地址时对当次请求用 `NAMED_PROXY`。歌词、更新检查、渲染层代理请求全部走此入口。
+  - 检查更新（`origin_main/update.js`）：宿主直连 `api.github.com`（8s 超时 / 256KB 上限），失败静默返回 `ok:false`，UI 提示「检查更新失败，请稍后重试」。不启动任何进程、不读第三方代理配置、不改系统代理。
 - `httpGet` 每次请求起一条工作线程，登记在 `std::vector<pair<thread, done_flag>>`；新请求到达时先回收已完成线程，不裸 detach。
 - `shutdownHttp()`：最多等 2s，未完成的 detach（进程即将退出）。
 - 超时用 `WinHttpSetTimeouts` 四段统一设置；实测**不是硬上限**（配置 1500ms，实际 3.8–5.0s 才回调，因为 WinHTTP 内部会重试连接）。
@@ -378,8 +378,8 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 
 - **2026-12-25 网络层重做（单机离线优先，启动彻底不依赖系统代理）**：
   - 启动阻塞复测：系统代理关闭（或系统代理端口未监听回退直连）时，`nav_starting → nav_done` 恒约 2.13s；`--no-proxy-server`、`--proxy-server=direct://`、PAC 返回 DIRECT、`--dns-prefetch-disable`、`--disable-features=AsyncDns`、后台网络裁剪组合、`--host-resolver-rules` 全部无效（仍约 3.0s）；显式固定 `--proxy-server=127.0.0.1:1`（端口不监听）即降到约 0.15s。系统 `ProxyEnable=1` 但只留空让 WebView2 跟随系统、端口无监听时也会回退 3.0s。
-  - 重做后：渲染层彻底离线（CSP `connect-src 'none'`，移除页面 `fetch`；天气/定位经 bridge 白名单交宿主 WinHTTP），WebView2 只加载本地虚拟主机与 `matetv-*` 自定义协议，固定 `--proxy-server=http://127.0.0.1:1`，不读取、不依赖系统代理。宿主 WinHTTP 全部改 `WINHTTP_ACCESS_TYPE_NO_PROXY` 直连；仅当用户已自行开启本机加速器时，检查更新对单次请求显式传该本机代理；应用不启动任何加速器进程、不改系统代理。不再需要维护 bypass 域名列表。
-  - 实测（系统代理关闭）：窗口可见 1.006 / 1.017 / 1.020s（中位 1.017s）；DOM 与旧版一致（`imgsTotal 32` / `imgsLoaded 31` / `homeCards 3` / `dpr 1`）；天气完整（17° 毛毛雨 深圳，经宿主直连）。检查更新直连成功（`ok:true latest:"0.2.5" viaLocalProxy:""`）；模拟用户已自行开启本机加速器（7897 CONNECT 代理 + `MATE_VERIFY_UPDATE_SKIP_DIRECT=1`）：`[update] direct failed ... retry via local accelerator proxy port=7897` → `local accelerator proxy ok port=7897`，返回 `viaLocalProxy:"local:7897"`，期间无新增加速器进程。回归：smoke 窗口 1.2s、code=0；`settings_persist_test -Case all` failures=0；`gui_interaction_test` 0；`recovery_test -Case browser` fail=0；`nc_test` 0。
+  - 重做后：渲染层彻底离线（CSP `connect-src 'none'`，移除页面 `fetch`；天气/定位经 bridge 白名单交宿主 WinHTTP），WebView2 只加载本地虚拟主机与 `matetv-*` 自定义协议，固定 `--proxy-server=http://127.0.0.1:1`，不读取、不依赖系统代理。宿主 WinHTTP 全部改 `WINHTTP_ACCESS_TYPE_NO_PROXY` 直连；应用不启动任何进程、不读也不改系统代理。不再需要维护 bypass 域名列表。
+  - 实测（系统代理关闭）：窗口可见 1.006 / 1.017 / 1.020s（中位 1.017s）；DOM 与旧版一致（`imgsTotal 32` / `imgsLoaded 31` / `homeCards 3` / `dpr 1`）；天气完整（17° 毛毛雨 深圳，经宿主直连）。检查更新直连成功（`ok:true latest:"0.2.5"`）。回归：smoke 窗口 1.2s、code=0；`settings_persist_test -Case all` failures=0；`gui_interaction_test` 0；`recovery_test -Case browser` fail=0；`nc_test` 0。
   - 说明：`host_test` 的 `http.redirectFollow` 仍失败，因为该用例直连 `github.com`（当前网络直连不可达，仅 `api.github.com` 可达）；`host_test` 的 200/404/超时/shutdown 均通过。
 
 ---
@@ -469,7 +469,13 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 8. **应用列表后台重扫的通知在首屏订阅前到达会丢（2026-12-24 夜修复）**：`apps-cache.json` 首帧命中后，后台重扫若发现列表变化会推 `apps-updated`。慢启动（系统代理关闭，首屏约 3s）时该事件在页面 `app.js` 完成异步启动链（注册 `onAppsUpdated`）之前就到达浏览器，`bridge.js` 的订阅表还是空的，事件被丢弃 → 新装/卸载的应用当次启动不生效。修法：把 `apps-updated` 纳入 `bridge.js` 的 `REPLAY_CHANNELS`（晚订阅时回放最后一次事件）。实测（隔离 userData + 过期缓存）：修复前日志有 `[apps] rescan changed: 1 → 150` 但渲染层回调不执行；修复后回调读到 150 条并补全 150 个图标。
 9. **启动时多余的 lastPage 回写（2026-12-24 夜修复）**：渲染层 `lastSavedPage` 初值 -1，启动 `switchPage(min(cfg.lastPage, n-1))` 总会触发一次 `setSetting('lastPage', 0)`。正常使用无害，但会和刚发生的用户设置写入抢合批窗口，导致"混改后强杀"用例在慢启动下偶发把刚设的 `lastPage=3` 覆盖回 0。修法：用启动读到的值初始化 `lastSavedPage` 后再 `switchPage`，不再回写。修后 `settings_persist_test.ps1 -Case all` failures=0。
 10. **两个测试脚本在 Windows PowerShell 5.1 下无法解析（2026-12-24 夜修复）**：`settings_persist_test.ps1`、`stability_run.ps1` 原为无 BOM 的 UTF-8，5.1 按 ANSI 读到全角标点直接语法错误；已补 UTF-8 BOM 并统一用法注释。`recovery_test.ps1`/`boot_frames.ps1` 的用法注释同步。
-11. **直连态启动固定多等 2.1s + 网络层依赖系统代理（2026-12-25 重做）**：原实现 WebView2 走直连/跟随系统代理，系统代理关闭或端口未监听时 `nav_starting → nav_done` 恒约 2.13s；宿主 WinHTTP 用 `DEFAULT_PROXY` 也会跟随系统代理。重做：渲染层 CSP `connect-src 'none'` 彻底离线，天气/定位经 bridge 白名单交宿主；WebView2 固定 `--proxy-server=http://127.0.0.1:1`（不读系统代理），宿主 WinHTTP 改 `NO_PROXY` 直连。结果：系统代理开关无关，冷启动约 1.02s、DOM 一致、天气正常（§8.6）。检查更新直连失败时，如用户已自行开启加速器（本机 mixed-port 可连）则对该次请求显式走其代理重试，否则返回失败并提示用户自行开启后重试；应用不拉起加速器进程、不改系统代理。
+11. **直连态启动固定多等 2.1s + 网络层依赖系统代理（2026-12-25 重做）**：原实现 WebView2 走直连/跟随系统代理，系统代理关闭或端口未监听时 `nav_starting → nav_done` 恒约 2.13s；宿主 WinHTTP 用 `DEFAULT_PROXY` 也会跟随系统代理。重做：渲染层 CSP `connect-src 'none'` 彻底离线，天气/定位经 bridge 白名单交宿主；WebView2 固定 `--proxy-server=http://127.0.0.1:1`（不读系统代理），宿主 WinHTTP 改 `NO_PROXY` 直连。结果：系统代理开关无关，冷启动约 1.02s、DOM 一致、天气正常（§8.6）。检查更新为纯直连，失败静默返回 `ok:false`；应用不启动任何进程、不改系统代理。
+12. **异常上报的空指针解引用与真实异常丢失（2026-12-25 修复）**：QuickJS 的 `JS_Call` 返回值 `JS_EXCEPTION` 只是标记，真实异常对象必须用 `JS_GetException` 取出。此前 4 处把标记本身交给 `reportException`，日志里永远只有 `?`，异常信息（message/stack）全丢。改为取真实异常对象后日志恢复成 `message | stack | val`。同时修掉 `reportException` 的两处隐患：`ctx_` 已释放时 `JS_FreeValue(ctx_, ex)` 内部会取 `ctx->rt` → 空指针解引用（改用 `JS_FreeValueRT(rt_, ex)`）；异常对象为空时 `JS_GetPropertyStr` 会在非对象上再抛一个 TypeError，把上下文搞脏（提前判空并单独记日志）。
+13. **bridge.js 读不出来会把整个应用带走（2026-12-25 修复）**：桥接脚本读取失败一律按"安装目录不完整"弹框退出。但重建路径（浏览器进程崩溃后的重建）上同样的一次读失败（文件被占用 / 被安全软件隔离 / 正在被更新覆盖）会把正在运行的整个应用关掉，与"恢复机制不许把用户踢出应用"的设计相悖。修法：区分首次创建与重建 —— 首次创建仍提示后退出（安装确实不完整）；重建路径改为标记 `bridgeUnavailable_`、撤销本次重建、回到消息循环销毁半成品控件并露出宿主原生失败提示，等用户从托盘「重新启动界面」重试（重试走完整重建，才会重新读一次 bridge.js 并重新注入脚本）。
+14. **宿主脚本缺失或初始化失败会静默进入消息循环（2026-12-25 修复）**：脚本文件读不出来时会提示并退出；但文件读到了、执行过程中抛异常时 `evalStr` 只记日志并按成功返回 → 启动入口 `__startHostApp` 根本不存在，程序照样进消息循环，窗口一直空白且没有任何提示。修法：新增 `ScriptRuntime::hasGlobalFunction()`，进入消息循环前显式自检启动入口，缺失即按启动失败提示退出；提示文案改为可读名称，并把完整文件路径写进日志。
+15. **中文安装路径此前零测试覆盖（2026-12-25 补齐）**：窄字符 `fopen` / `CreateDirectoryA` 会把 UTF-8 路径按 ANSI 代码页解释，安装目录含中文时读不到 `js/bridge.js` 与宿主脚本。宿主脚本、桥接脚本已改为宽字符读法，日志路径保留 ANSI 读法（它对应的就是 ANSI API）。新增 `scripts/chinese_path_test.ps1`：把 `bin/` 复制到含中文的目录启动，断言进程不中途退出、主窗口可见、本次新增日志无读文件失败且出现 `[boot] nav_done`。
+16. **退出时若仍有在途网络请求 → 进程停在断言框上（2026-12-25 修复）**：`httpGet` 把 promise 的 resolve 函数（`JSValue`）捕获进 C++ 回调，生命周期可能比 JS context 还长（请求还没回来用户就退出）。`ScriptRuntime::shutdown()` 先释放 context，而 `JS_FreeRuntime` 末尾的 `assert(list_empty(rt->gc_obj_list))` 发现还有外部引用 → 断言失败 → GUI 进程弹出断言框并停在那里，自动化看到的是"退不出去"（Windows 事件日志：异常码 `0x80000003`，故障模块 `ucrtbase.dll`）。触发条件是退出时仍有在途请求（渲染层首屏的天气/定位请求；实测启动后 3/4/5 秒内退出必现，7 秒后退出不复现）。修法：运行时新增"在途回调持有的 JSValue"登记表，关闭时（context 仍有效）统一释放，正常完成时由回调释放并摘除；`httpGet` 与 `helperRequest` 两处都改。修后同一复现脚本四个时点全部正常退出，日志可见 `[quit] runtime shutdown: releasing pending values n=1 → runtime freed → runtime shutdown done`。
+17. **SMTC 播放状态语义错位：正在播放时反而不上报（2026-12-25 修复）**：`Windows.Media.MediaPlaybackStatus` 的枚举是 `Closed=0 Changing=1 Stopped=2 Playing=3 Paused=4`（Microsoft Learn），而 `native/helper/smtc.cpp` 按错位的数值判断 —— `fillState` 把 3（Playing）当成"无状态"直接放弃、把 4（Paused）当成 playing、还引用了不存在的 5；`pickSession` 只挑 `st==4` 的会话。于是**正在播放的会话既选不中、选中也判成无状态**，音乐卡片永远停在空态（宿主日志一直是 `[smtc] state false - -`）。同一处还发现：`pickSession` 的循环一旦选中就 break，后面 `GetAt` 取出的会话引用没人 `Release`，每轮轮询（500ms）泄漏一批引用。修法：状态值改成对着枚举的具名常量；会话选取改为"播放 > 暂停 > 停止/切换中"的优先级，并把落选会话全部释放；助手新增 `statusmap N` 自测钩子（与实际取值共用同一份映射），新增 `scripts/smtc_status_test.py` 断言 0..5 的映射（`SUMMARY smtc_status_failures=0`）。
 
 
 ---
@@ -477,7 +483,7 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 ## 11. 已知缺陷、风险与未覆盖
 
 **第一优先（希望获得外部判断）**
-1. **内存与启动两版对照（已实测）**：私有工作集 173.5MB vs 原版 172.2MB（无内存收益，工作集还高 30MB）；静态 CPU 1.19% vs 5.18%（此消彼长）。启动：2026-12-25 网络层重做后冷启动到窗口可见 1.006/1.017/1.020s（中位 1.017s，与系统代理状态无关，快于原版 Electron 的 1.94s）；本地首屏 DOM 一致（imgsTotal 32/imgsLoaded 31/homeCards 3/dpr 1），天气经宿主直连正常出城市与温度。网络不再依赖系统代理；检查更新仅在用户已自行开启加速器时经其本机端口重试，不拉起进程、不改系统代理（§6.7/§8.6）。性能主线冻结项不变：不再动控制器创建、显示时机与首屏生命周期。
+1. **内存与启动两版对照（已实测）**：私有工作集 173.5MB vs 原版 172.2MB（无内存收益，工作集还高 30MB）；静态 CPU 1.19% vs 5.18%（此消彼长）。启动：2026-12-25 网络层重做后冷启动到窗口可见 1.006/1.017/1.020s（中位 1.017s，与系统代理状态无关，快于原版 Electron 的 1.94s）；本地首屏 DOM 一致（imgsTotal 32/imgsLoaded 31/homeCards 3/dpr 1），天气经宿主直连正常出城市与温度。网络不再依赖系统代理；检查更新纯直连、失败静默返回，不启动任何进程、不改系统代理（§6.7/§8.6）。性能主线冻结项不变：不再动控制器创建、显示时机与首屏生命周期。
 2. **字体 24.3MB**：三个全字重 TTF 未做子集化。但 §8.6 已证明它不是启动瓶颈（加载耗时 17ms），因此它只是体积与安装包问题，不是性能问题。
 3. **产物卫生**：`bin/scripts/net_input.txt`（调试遗留 12 字节）已清理；目前没有安装包/签名/自动更新安装链路（只有"检查更新"提示）。
 
@@ -529,6 +535,17 @@ C++ 总计约 4,480 行；宿主脚本层（`main_host.js` + `bridge.js` + 兼�
 
 ---
 
+## 14. 评测地基（2026-12-25 新增，自动化改进闭环）
+
+- **入口**：`python evals/verify.py` —— 6 项独立检查：① 启动耗时 ② 窗口截图像素差（对 `evals/golden/*.png`）③ 常驻内存 ④ 正文文字对比度 ⑤ DPI 渲染（100/150/200 三档）⑥ 主题切换不闪白。全绿只打印 `ALL GREEN`、退出码 0；有失败则打印失败项（测量值 + 阈值）+ `git diff --stat` + 最近日志尾部 1500 字、退出码 1 —— 这段输出就是喂给模型的上下文。
+- **阈值与口径**：`evals/criteria.yaml`；**基线帧**：`evals/golden/frame.png`。三者由人冻结，agent 不得修改（纪律见 `AGENTS.md`）。
+- **闭环入口**：`run.ps1` —— 全绿打印"全绿，不调用模型"并退出 0；否则把 verify 输出 + `AGENTS.md` + `skills/SIM.md` 合并成 `context.txt` 并退出 1。
+- **配套文档**：`PROBE.md`（侦察结论与每项降级理由）、`skills/SIM.md`（修复经验四行模板 + 被否决提案负面清单）。
+- **基线（2026-12-25 实测）**：① 595ms / 阈值 550 FAIL、② 0.0% / 2.0% PASS、③ 39.2MB / 32MB FAIL、④ 7.51:1 / 8.0 FAIL、⑤ 0.0 / 0.05 PASS、⑥ 0 帧 / 0 PASS → **3 项不达标，作为后续改进目标**（阈值刻意略紧于现状）。
+- **已知口径边界**（写在 `criteria.yaml` 与 `PROBE.md` 里，别当成硬指标）：② 的 golden 由当前构建生成、阈值按同构建自噪声标定；⑤ 用"窗口视口 = 设计舞台 100/150/200%"等效三档 DPI（改系统缩放需注销 + 改注册表，`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 被应用自身 `--force-device-scale-factor=1` 覆盖、实测 dpr 恒为 1）；④ 按 CSS token 计算而非像素采样；③ 只含主进程工作集，不含 WebView2 子进程（整树约 170MB）。
+
+---
+
 ## 附录 A：关键常量
 
 | 项 | 值 |
@@ -559,6 +576,7 @@ python scripts/host_test.py              # helper 崩溃/放弃重启 + 网络�
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gui_interaction_test.ps1   # 热键/托盘/置底/图标/渲染进程崩溃/退出
 python scripts/wallpaper_test.py         # 壁纸链路像素对照
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke_test.ps1        # 冒烟
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/chinese_path_test.ps1   # 中文安装路径启动回归
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stability_run.ps1 -Seconds 120   # 常驻 + 进程树内存
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/crash_restart_test.ps1           # 端到端杀 helper
 python scripts/png_diff.py a.png b.png [容差]       # 像素差异

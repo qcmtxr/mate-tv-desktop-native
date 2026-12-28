@@ -82,15 +82,21 @@ export async function fetchWeather() {
   const { lat, lon, city } = weatherPlace;
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
   const r = await httpGetJson(url, 8000);
-  if (!r || !r.current || !r.daily) throw new Error('weather bad payload');
-  const [desc, icon] = WMO[r.current.weather_code] || ['未知', '🌡️'];
+  // 上游可能返回字段残缺的 200 JSON；逐项校验数值，避免 Math.round(undefined) 把 NaN° 写到界面
+  const c = r && r.current, d = r && r.daily;
+  const hi = d && Array.isArray(d.temperature_2m_max) ? d.temperature_2m_max[0] : undefined;
+  const lo = d && Array.isArray(d.temperature_2m_min) ? d.temperature_2m_min[0] : undefined;
+  if (!c || !Number.isFinite(c.temperature_2m) || !Number.isFinite(hi) || !Number.isFinite(lo)) {
+    throw new Error('weather bad payload');
+  }
+  const [desc, icon] = WMO[c.weather_code] || ['未知', '🌡️'];
   return {
     city,
-    code: r.current.weather_code,
-    temp: Math.round(r.current.temperature_2m),
+    code: c.weather_code,
+    temp: Math.round(c.temperature_2m),
     desc, icon,
-    hi: Math.round(r.daily.temperature_2m_max[0]),
-    lo: Math.round(r.daily.temperature_2m_min[0]),
+    hi: Math.round(hi),
+    lo: Math.round(lo),
   };
 }
 

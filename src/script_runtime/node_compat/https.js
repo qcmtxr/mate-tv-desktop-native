@@ -17,7 +17,7 @@ module.exports = {
     };
     const req = {
       on(ev, fn) { (state[ev + 'Fns'] || (state[ev + 'Fns'] = [])).push(fn); return this; },
-      destroy() { state.destroyed = true; },
+      destroy() { state.destroyed = true; state.timers.forEach(clearTimeout); },
     };
     const fail = (err) => {
       if (state.done || state.destroyed) return;
@@ -45,7 +45,10 @@ module.exports = {
         const raw = String(r.body || '');
         const bytes = Buffer.from(raw, 'utf8');
         const CH = 65536;
-        for (let i = 0; i < bytes.length; i += CH) res.emit('data', bytes.subarray(i, Math.min(bytes.length, i + CH)));
+        for (let i = 0; i < bytes.length; i += CH) {
+          if (state.destroyed) break; // 上游已因超限 destroy()，不再继续派发剩余分块
+          res.emit('data', bytes.subarray(i, Math.min(bytes.length, i + CH)));
+        }
         res.emit('end');
       }, 0);
     }).catch(fail);

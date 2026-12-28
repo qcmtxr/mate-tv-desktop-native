@@ -60,9 +60,21 @@ class ScriptRuntime : public std::enable_shared_from_this<ScriptRuntime> {
   JSValue evalStr(const std::string& code, const std::string& filename);
   bool evalFile(const std::string& path);
   bool callGlobal(const char* name, int argc, JSValueConst* argv);
+  // 全局函数是否存在（启动自检：脚本读到了但执行时抛异常时，入口函数会缺失）
+  bool hasGlobalFunction(const char* name) const;
   void runJobs();
   void reportException(JSValue ex);       // 接管 ex 的所有权
   void reportError(JSValueConst val);     // 仅记录，不接管
+
+  // ---- 在途原生回调持有的 JSValue ----
+  // promise 的 resolve 函数被 C++ 回调捕获后会一直引用着 context 里的 promise 对象。
+  // 若它在 context 释放之后才被释放（或干脆不释放），QuickJS 在 JS_FreeRuntime 末尾的
+  // assert(list_empty(gc_obj_list)) 会失败 → 进程停在断言框上（表现为"退不出去"）。
+  // 登记在这里：关闭时（context 仍有效）统一释放；正常完成时由回调释放并摘除。
+  // 全部在 JS 线程调用，无需加锁。
+  int holdPendingValue(JSValue v);        // 登记并返回句柄（0 = 无效）
+  void releasePendingValue(int handle);   // 释放并摘除（context 有效时）
+  void forgetPendingValue(int handle);    // 只摘除不释放（context 已释放）
 
   // ---- 值转换 ----
   JSValue toUint8Array(const uint8_t* data, size_t len);
@@ -79,6 +91,7 @@ class ScriptRuntime : public std::enable_shared_from_this<ScriptRuntime> {
 
   JSRuntime* rt_ = nullptr;
   JSContext* ctx_ = nullptr;
+  bool shutdownDone_ = false;       // shutdown 幂等：退出路径会调用两次
   ModuleLoader* modules_ = nullptr;
   std::string appRoot_;
 
@@ -91,6 +104,13 @@ class ScriptRuntime : public std::enable_shared_from_this<ScriptRuntime> {
 
   TaskPoster taskPoster_;
   TimerScheduler timerScheduler_;
+
+  struct PendingValue {
+    int handle = 0;
+    JSValue value = JS_UNDEFINED;
+  };
+  std::vector<PendingValue> pendingValues_;
+  int nextPendingHandle_ = 1;
 };
 
 } // namespace mt

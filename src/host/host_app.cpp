@@ -62,6 +62,10 @@ bool HostApp::startup(HINSTANCE inst, const std::wstring& appRootW, HostEventSin
 }
 
 void HostApp::shutdown() {
+  // 退出路径（WinMain）与析构函数都会调用：第二次进入时 Bridge 可能已析构，
+  // 必须直接返回，不能再去解引用 sink_ / webBridge_（悬空调用）。
+  if (shutdownDone_) return;
+  shutdownDone_ = true;
   // 释放顺序：Bridge 通道 → WebView2 → HTTP 工作线程 → 助手进程 → 托盘 → 窗口
   if (sink_) sink_->releaseWebChannel();
   webview_.close();
@@ -71,6 +75,12 @@ void HostApp::shutdown() {
   tray_.destroy();
   window_.unregisterHotkeys();
   window_.destroy();
+  // 外部指针与回调全部置空：Bridge / ScriptRuntime 均先于 HostApp 析构，
+  // 退出后任何迟到的窗口消息都不得再回调它们。
+  sink_ = nullptr;
+  webBridge_ = nullptr;
+  pumpTasks_ = nullptr;
+  pumpTimers_ = nullptr;
   if (g_hostApp == this) g_hostApp = nullptr;
 }
 

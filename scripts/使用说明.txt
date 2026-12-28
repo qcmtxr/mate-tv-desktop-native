@@ -1,0 +1,63 @@
+MateTV Desktop {VERSION}（Windows x64 绿色版）
+==========================================
+
+运行
+----
+1. 解压到任意目录（路径可以含中文，但不要放在需要管理员权限的目录，如 C:\Program Files）。
+2. 双击「启动 MateTV.bat」，或直接双击 MateTV.exe。
+3. 首次运行会在桌面右下角托盘出现图标；右键托盘图标可打开设置 / 退出。
+
+系统要求
+--------
+- Windows 10 1803 及以上 或 Windows 11（x64）
+- Microsoft Edge WebView2 Runtime（Windows 11 自带；Windows 10 一般随 Edge 安装）。
+  若启动后窗口空白或提示缺少 WebView2，请安装：
+  https://developer.microsoft.com/microsoft-edge/webview2/
+- 音乐卡片需要播放器支持 Windows 系统媒体控制（SMTC）。
+  已验证：网易云音乐（cloudmusic.exe）。QQ 音乐、Spotify 等同样走 SMTC 的播放器一般可用。
+
+文件说明
+--------
+MateTV.exe            主程序（单文件，无需安装）
+WebView2Loader.dll    WebView2 加载器
+assets\               内置图标与壁纸资源
+renderer\             界面（HTML/CSS/JS）
+js\                   宿主与桥接脚本
+scripts\              媒体/系统信息辅助进程（matetv-helper.exe）
+启动 MateTV.bat       启动入口
+
+用户数据
+--------
+配置、日志与壁纸缓存位于：%LOCALAPPDATA%\MateTVDesktop
+- 日志：native-host.log（排查问题时可提供此文件）
+- 关键设置采用原子替换写入，进程被强杀也不会留下半截配置。
+
+卸载
+----
+1. 托盘右键退出。
+2. 删除解压出来的目录。
+3. 如需彻底清理，删除 %LOCALAPPDATA%\MateTVDesktop；
+   如果开过「开机自启」，先在设置里关闭，或在注册表
+   HKCU\Software\Microsoft\Windows\CurrentVersion\Run 删除 MateTV 项。
+
+已知限制
+--------
+- 部分播放器（如网易云音乐）不通过 SMTC 上报播放进度，此时音乐卡片进度条按本地时钟外推，
+  曲目时长在有歌词数据时取歌词时长。
+- 歌词来自 LRCLIB，未收录的曲目不会显示歌词（不是故障）。
+- 检查更新直连 GitHub Releases，失败静默返回，不启动任何进程、不改系统代理。
+
+{VERSION} 版本要点
+------------
+- 网络层重做（单机离线优先）：页面 CSP connect-src 'none'，不直接发起外网请求；
+  天气/定位/歌词/更新全部由宿主 WinHTTP 直连，白名单仅限 HTTPS GET。
+- WebView2 固定本机死端口代理，不再读取系统代理；系统代理开关不影响启动，
+  冷启动实测中位 1.017s（此前跟随系统代理时 3.0~3.4s）。
+- 检查更新：宿主直查 GitHub Releases API（8s 超时 / 256KB 上限），失败返回「检查更新失败，请稍后重试」，
+  不启动任何进程、不改系统代理。
+- 修复 SMTC 异步 ABI 槽位与播放状态枚举错位：音乐卡片正确显示播放/暂停状态，
+  并修复轮询时的会话引用泄漏；修复中文路径下宿主脚本与 bridge.js 读取失败。
+- 修复应用列表后台重扫通知在首屏订阅前到达被丢弃的问题（新装/卸载应用当次启动生效）；
+  启动不再多余回写 lastPage；退出时释放在途 promise 引用，避免 QuickJS 断言卡死。
+- 桌面底部页面指示器发光强度下调 20%（光晕增量 -20.12%）；
+  面板玻璃底由 26% 调整为 24%（正文对比度 7.514:1 → 8.573:1）。

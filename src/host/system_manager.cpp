@@ -138,10 +138,13 @@ bool SystemManager::fsReadUtf8(const std::wstring& path, std::string& out) {
 
 bool SystemManager::fsWrite(const std::wstring& path, const uint8_t* data, size_t len) {
   std::wstring dir = path;
+  bool hasDir = false;
   for (size_t i = dir.size(); i > 0; i--) {
-    if (dir[i - 1] == L'\\' || dir[i - 1] == L'/') { dir.resize(i - 1); break; }
+    if (dir[i - 1] == L'\\' || dir[i - 1] == L'/') { dir.resize(i - 1); hasDir = true; break; }
   }
-  if (!dir.empty() && dir.rfind(L"\\\\?\\", 0) != 0) {
+  // 无分隔符的裸文件名（如 "config.json"）不能把整个文件名当目录创建，
+  // 否则 SHCreateDirectoryExW 会建出一个同名文件夹，随后写文件必然失败。
+  if (hasDir && !dir.empty() && dir.rfind(L"\\\\?\\", 0) != 0) {
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
   }
   return writeFileBytes(path, data, len);
@@ -225,21 +228,23 @@ bool SystemManager::fsReadlink(const std::wstring& path, std::string& out) {
 // ============================ 环境与设备 ============================
 
 std::string SystemManager::getEnvVar(const std::string& name) const {
+  // name 与返回值都是 UTF-8：envStr 内部走 GetEnvironmentVariableW + wideToUtf8，
+  // 避免把 ANSI 字节（GetEnvironmentVariableA 的返回）当作 UTF-8 交给 JS。
   return envStr(name.c_str());
 }
 
 std::string SystemManager::hostname() const {
-  wchar_t b[256];
+  wchar_t b[256]{};
   DWORD n = 256;
-  GetComputerNameW(b, &n);
+  if (!GetComputerNameW(b, &n)) return "";
   return wideToUtf8(std::wstring(b, n));
 }
 
 std::string SystemManager::username() const {
-  wchar_t b[256];
+  wchar_t b[256]{};
   DWORD n = 256;
-  GetUserNameW(b, &n);
-  if (n > 0) n--;
+  if (!GetUserNameW(b, &n)) return "";
+  if (n > 0) n--; // GetUserNameW 返回的 n 含结尾 null
   return wideToUtf8(std::wstring(b, n));
 }
 
@@ -478,12 +483,12 @@ void SystemManager::httpGet(const std::wstring& url, const std::string& headers,
       uc.dwUrlPathLength = 8191;
       if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) break;
       // 显式网络策略：绝不以 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY 读取系统代理。
-      // 直连用 NO_PROXY；仅当调用方显式传入本机代理（检查更新时自启的加速器）才走 NAMED_PROXY。
+      // 直连用 NO_PROXY；仅当调用方显式传入代理地址时才走 NAMED_PROXY。
       if (proxy.empty()) {
-        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.5", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
+        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.6", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
                                WINHTTP_NO_PROXY_BYPASS, 0);
       } else {
-        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.5", WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(),
+        hSession = WinHttpOpen(L"MateTV-Desktop/0.2.6", WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(),
                                WINHTTP_NO_PROXY_BYPASS, 0);
       }
       if (!hSession) break;

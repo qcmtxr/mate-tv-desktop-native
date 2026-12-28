@@ -23,9 +23,11 @@
   /* 圆角族：Vision 12/20/24 + 实机影像卡 16 + 图标同心 14/16 */
   --r-row: 12px; --r-photo: 16px; --r-icon: 14px; --r-icon-lg: 16px;
   --r-card: 24px; --r-pill: 999px;
-  /* 统一玻璃材质（唯一基准 = B 奶白厚纱）：26% 奶白底 + 28px/1.2 磨砂 + 46% 白描边 + 双层 inset 高光 + 24px 圆角 */
+  /* 统一玻璃材质（唯一基准 = B 奶白厚纱）：24% 奶白底 + 28px/1.2 磨砂 + 46% 白描边 + 双层 inset 高光 + 24px 圆角 */
   /* 玻璃材质分级：L1 轻玻璃（已确认） / L2 中玻璃 / L3 阅读玻璃 / L4 强玻璃 */
-  --glass-light-bg: rgba(250, 250, 248, .26);
+  /* 浓度 0.26→0.24：深色底上 --panel-ink 对比度 7.514→8.573（evals/criteria.yaml 测算）；
+     浅色合成底 #f2f1ee 与奶白同色，该组对比不变。 */
+  --glass-light-bg: rgba(250, 250, 248, .24);
   --glass-light-border: 1px solid rgba(255, 255, 255, .46);
   --glass-light-shadow: 0 12px 32px rgba(24, 26, 34, .20), inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -1px 0 rgba(30, 30, 36, .08);
   --glass-light-blur: blur(28px) saturate(1.2);
@@ -482,7 +484,7 @@ body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
 }
 .scene-dot { width: 6px; height: 6px; border-radius: 3px; border: none; padding: 0; cursor: pointer; background: var(--paper-3); transition: all .3s cubic-bezier(.2, .8, .25, 1); }
 .scene-dot:hover { background: rgba(255, 255, 255, .8); }
-.scene-dot.active { width: 13px; background: #fff; box-shadow: 0 0 8px rgba(255, 255, 255, .6); }
+.scene-dot.active { width: 13px; background: #fff; box-shadow: 0 0 8px rgba(255, 255, 255, .42); }
 .scene-dot:focus-visible { outline: none; background: rgba(255, 255, 255, .8); }
 /* 「+」不再是悬在圆点右侧的细线图标：与圆点同组，改成和右上角圆钮同一套
    小号圆形玻璃键（同比例：20px 圆钮 + 12px 图标），并与圆点共用同一个 flex 组 */
@@ -1329,7 +1331,10 @@ body.organizing .ext-app:hover { transform: none; }
 .mini-btn, .ext-app { transition-duration: .22s; }
 .dock-item { transition-duration: .26s; }
 .home-wide, .home-square { transition-timing-function: var(--ease-spring); }
-.scene-dot.active { box-shadow: 0 0 10px color-mix(in srgb, var(--wall-accent) 65%, #fff); }
+/* 页面指示器发光按需求再降一档：色相不变，只给光晕色加不透明度（70%），
+   使实测"光晕增量"落在 -20% 附近；内层 65% 混合比例不动，否则会改颜色。
+   写法说明：color-mix 再嵌一层 transparent 是给不透明实色加 alpha 的标准做法。 */
+.scene-dot.active { box-shadow: 0 0 10px color-mix(in srgb, color-mix(in srgb, var(--wall-accent) 65%, #fff) 70%, transparent); }
 
 /* 图标微投影：squircle 从玻璃上略微浮起 */
 .tile { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 2px 6px rgba(0, 0, 0, .16); }
