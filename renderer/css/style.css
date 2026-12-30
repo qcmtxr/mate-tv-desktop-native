@@ -1077,56 +1077,63 @@ body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-p
 }
 
 /* ===== 曜黑玻璃基材（设置 → 外观「曜黑玻璃基材」，body.glass-dark）=====
-   把奶白基材替换为曜黑玻璃：底色令牌与面板文字/内部填充令牌一起翻转；
-   描边、圆角、阴影结构与模糊仍共用全局同一套，不新增材质分支。
-   浅色壁纸的墨字自适应由 data.js 在 glass-dark 下停用（恒白字），不在此覆盖。 */
+   对标 Apple 深色材质（systemMaterialDark / secondaryLabel / systemBlue）：
+   - 底材取中性炭灰 #2C2C2E 系（R=G=B，不带蓝调），提高不透明度压住壁纸串色
+   - 描边收细到 10% 白，边缘由更深的外阴影承托；模糊略加厚（30px）
+   - 面板文字：主白 / 次 rgba(235,235,245,.60) / 三 rgba(235,235,245,.34)（Apple 深色 label 阶）
+   - 强调色切 Apple 深色系统蓝 #0A84FF / 危险色 #FF453A
+   描边结构、圆角与阴影语法仍与浅色共用同一套令牌，浅色壁纸墨字自适应由 data.js 停用。 */
 body.glass-dark {
-  --glass-bg: rgba(16, 18, 27, .46);
-  --glass-shadow: 0 12px 32px rgba(0, 0, 0, .42), inset 0 -1px 0 rgba(0, 0, 0, .35);
-  --glass-medium-bg: rgba(17, 19, 27, .76);
-  --glass-readable-bg: rgba(17, 19, 27, .86);
-  --glass-solid-bg: rgba(17, 19, 27, .92);
+  --glass-bg: rgba(44, 44, 46, .62);
+  --glass-border: 1px solid rgba(255, 255, 255, .10);
+  --glass-shadow: 0 14px 36px rgba(0, 0, 0, .46), inset 0 -1px 0 rgba(0, 0, 0, .30);
+  --glass-blur: blur(30px) saturate(1.25);
+  --glass-medium-bg: rgba(44, 44, 46, .78);
+  --glass-readable-bg: rgba(36, 36, 38, .88);
+  --glass-solid-bg: rgba(36, 36, 38, .94);
+  --accent: #0a84ff;
+  --switch-on: #0a84ff;
 }
 body.glass-dark #control-pop, body.glass-dark #drawer-panel, body.glass-dark #settings-panel,
 body.glass-dark #search-panel, body.glass-dark #ctx-menu, body.glass-dark #ctx-submenu,
 body.glass-dark #mini-prompt {
-  color: var(--panel-ink);
-  --ink: var(--panel-ink);
-  --ink-2: var(--panel-ink-2);
-  --ink-3: var(--panel-ink-3);
-  --ink-line: rgba(255, 255, 255, .16);
-  --panel-fill: rgba(255, 255, 255, .10);
-  --panel-fill-hover: rgba(255, 255, 255, .18);
-  --panel-fill-dim: rgba(255, 255, 255, .05);
-  --panel-icon-bg: rgba(255, 255, 255, .10);
-  --panel-icon-hover: rgba(255, 255, 255, .20);
-  --panel-track: rgba(255, 255, 255, .22);
-  --panel-switch-off: rgba(255, 255, 255, .24);
-  --panel-danger: #ff7a6e;
-  --cc-paper: rgba(255, 255, 255, .08);
+  color: #fff;
+  --ink: #fff;
+  --ink-2: rgba(235, 235, 245, .60);
+  --ink-3: rgba(235, 235, 245, .34);
+  --ink-line: rgba(255, 255, 255, .10);
+  --panel-fill: rgba(255, 255, 255, .08);
+  --panel-fill-hover: rgba(255, 255, 255, .14);
+  --panel-fill-dim: rgba(255, 255, 255, .04);
+  --panel-icon-bg: rgba(255, 255, 255, .08);
+  --panel-icon-hover: rgba(255, 255, 255, .14);
+  --panel-track: rgba(255, 255, 255, .20);
+  --panel-switch-off: rgba(255, 255, 255, .20);
+  --panel-danger: #ff453a;
+  --cc-paper: rgba(255, 255, 255, .06);
 }
-/* 曜黑基材下的悬停/焦点：浅底白雾改为低强度白光，描边沿用全局交互态的 22% */
+/* 曜黑基材下的悬停/焦点：低强度白光（Apple 深色材质 hover 约 8%），描边 14% */
 body.glass-dark .status-btn:hover, body.glass-dark .status-btn:focus-visible,
 body.glass-dark .avatar:hover, body.glass-dark .avatar:focus-visible,
 body.glass-dark #scene-add:hover, body.glass-dark #scene-add:focus-visible,
 body.glass-dark .mc-play[data-mode="open"]:hover, body.glass-dark .mc-play[data-mode="open"].tv-focus {
-  background: rgba(255, 255, 255, .10); border-color: rgba(255, 255, 255, .22);
+  background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .14);
 }
 body.glass-dark #hero.tv-focus, body.glass-dark #hero:focus-visible {
-  background: rgba(255, 255, 255, .10); border-color: rgba(255, 255, 255, .24);
+  background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .16);
 }
 body.glass-dark .home-wide:hover, body.glass-dark .home-square:hover,
 body.glass-dark .home-wide:focus-visible, body.glass-dark .home-square:focus-visible {
-  background: rgba(255, 255, 255, .10);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, .42), inset 0 -1px 0 rgba(0, 0, 0, .35);
+  background: rgba(255, 255, 255, .08);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .48), inset 0 -1px 0 rgba(0, 0, 0, .30);
 }
 body.glass-dark #ext-add-btn:hover, body.glass-dark #ext-add-btn:focus-visible, body.glass-dark #ext-add-btn.tv-focus {
-  background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .22);
+  background: rgba(255, 255, 255, .10); border-color: rgba(255, 255, 255, .14);
 }
-body.glass-dark .mc-play:hover, body.glass-dark .mc-play.tv-focus { background: rgba(255, 255, 255, .16); }
-body.glass-dark .mc-skip:hover, body.glass-dark .mc-skip.tv-focus { background: rgba(255, 255, 255, .20); }
-body.glass-dark .folder-add:hover, body.glass-dark .wide-empty-ico:hover { background: rgba(255, 255, 255, .12); }
-body.glass-dark .ob-btn:hover, body.glass-dark .ob-btn:focus-visible { background: rgba(255, 255, 255, .12); }
+body.glass-dark .mc-play:hover, body.glass-dark .mc-play.tv-focus { background: rgba(255, 255, 255, .14); }
+body.glass-dark .mc-skip:hover, body.glass-dark .mc-skip.tv-focus { background: rgba(255, 255, 255, .16); }
+body.glass-dark .folder-add:hover, body.glass-dark .wide-empty-ico:hover { background: rgba(255, 255, 255, .10); }
+body.glass-dark .ob-btn:hover, body.glass-dark .ob-btn:focus-visible { background: rgba(255, 255, 255, .10); }
 
 /* 拓展页已回 L1 清透玻璃：不再覆写为墨字，沿用上方白字 + 文字投影，浅色壁纸由 body.wall-light 规则切墨色 */
 
