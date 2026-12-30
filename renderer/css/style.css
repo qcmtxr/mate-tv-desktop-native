@@ -433,11 +433,13 @@ body.wall-light #ext-clock, body.wall-top-light #ext-clock { color: var(--ink); 
 .home-music:not(.is-active) .mc-actions { justify-content: stretch; }
 .mc-play[data-mode="open"] {
   width: 100%; height: 44px; padding: 0 14px; gap: 8px; border-radius: 14px; justify-content: flex-start;
-  background: rgba(255, 255, 255, .18); border: 1px solid rgba(255, 255, 255, .3);
-  color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2);
+  background: var(--glass-bg); border: var(--glass-border);
+  color: #fff; box-shadow: var(--glass-shadow);
 }
 .mc-play[data-mode="open"] svg { width: 17px; height: 17px; }
-.mc-play[data-mode="open"]:hover, .mc-play[data-mode="open"].tv-focus { background: rgba(255, 255, 255, .3); transform: none; }
+.mc-play[data-mode="open"]:hover, .mc-play[data-mode="open"].tv-focus {
+  background: rgba(250, 250, 248, .3); border-color: rgba(255, 255, 255, .22); transform: none;
+}
 .mc-play[data-mode="open"]:active { transform: scale(.98); }
 .mc-play-label { font-size: 14px; font-weight: 600; line-height: 1; letter-spacing: .02em; white-space: nowrap; }
 
@@ -455,8 +457,8 @@ body.wall-light .home-music.is-active .mc-skip:hover, body.wall-light .home-musi
 body.wall-light .home-music.is-active .mc-play { color: var(--ink); }
 body.wall-light .home-music.is-active .mc-play:hover, body.wall-light .home-music.is-active .mc-play.tv-focus { background: rgba(250, 250, 248, .5); }
 body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
-  background: rgba(28, 29, 36, .52); border-color: rgba(255, 255, 255, .26); color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
+  background: rgba(28, 29, 36, .52); border-color: rgba(255, 255, 255, .22); color: #fff;
+  box-shadow: none;
 }
 
 /* 切歌淡入（仅曲目键变化时由 JS 重挂 .track-in） */
@@ -1081,7 +1083,7 @@ body.glass-blur .home-wide, body.glass-blur .home-square, body.glass-blur .home-
 body.glass-blur .dock-group, body.glass-blur #ext-panel,
 body.glass-blur .status-btn, body.glass-blur .avatar, body.glass-blur #ext-clock, body.glass-blur #scene-add,
 body.glass-blur #organize-bar,
-body.glass-blur .home-music.is-active .mc-play,
+body.glass-blur .home-music .mc-play,
 body.glass-blur #drawer-panel, body.glass-blur #settings-panel, body.glass-blur #search-panel,
 body.glass-blur #control-pop, body.glass-blur #ctx-menu, body.glass-blur #ctx-submenu, body.glass-blur #mini-prompt {
   backdrop-filter: var(--glass-blur);
