@@ -1076,6 +1076,58 @@ body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-p
   --panel-danger: #a8301f;
 }
 
+/* ===== 曜黑玻璃基材（设置 → 外观「曜黑玻璃基材」，body.glass-dark）=====
+   把奶白基材替换为曜黑玻璃：底色令牌与面板文字/内部填充令牌一起翻转；
+   描边、圆角、阴影结构与模糊仍共用全局同一套，不新增材质分支。
+   浅色壁纸的墨字自适应由 data.js 在 glass-dark 下停用（恒白字），不在此覆盖。 */
+body.glass-dark {
+  --glass-bg: rgba(16, 18, 27, .46);
+  --glass-shadow: 0 12px 32px rgba(0, 0, 0, .42), inset 0 -1px 0 rgba(0, 0, 0, .35);
+  --glass-medium-bg: rgba(17, 19, 27, .76);
+  --glass-readable-bg: rgba(17, 19, 27, .86);
+  --glass-solid-bg: rgba(17, 19, 27, .92);
+}
+body.glass-dark #control-pop, body.glass-dark #drawer-panel, body.glass-dark #settings-panel,
+body.glass-dark #search-panel, body.glass-dark #ctx-menu, body.glass-dark #ctx-submenu,
+body.glass-dark #mini-prompt {
+  color: var(--panel-ink);
+  --ink: var(--panel-ink);
+  --ink-2: var(--panel-ink-2);
+  --ink-3: var(--panel-ink-3);
+  --ink-line: rgba(255, 255, 255, .16);
+  --panel-fill: rgba(255, 255, 255, .10);
+  --panel-fill-hover: rgba(255, 255, 255, .18);
+  --panel-fill-dim: rgba(255, 255, 255, .05);
+  --panel-icon-bg: rgba(255, 255, 255, .10);
+  --panel-icon-hover: rgba(255, 255, 255, .20);
+  --panel-track: rgba(255, 255, 255, .22);
+  --panel-switch-off: rgba(255, 255, 255, .24);
+  --panel-danger: #ff7a6e;
+  --cc-paper: rgba(255, 255, 255, .08);
+}
+/* 曜黑基材下的悬停/焦点：浅底白雾改为低强度白光，描边沿用全局交互态的 22% */
+body.glass-dark .status-btn:hover, body.glass-dark .status-btn:focus-visible,
+body.glass-dark .avatar:hover, body.glass-dark .avatar:focus-visible,
+body.glass-dark #scene-add:hover, body.glass-dark #scene-add:focus-visible,
+body.glass-dark .mc-play[data-mode="open"]:hover, body.glass-dark .mc-play[data-mode="open"].tv-focus {
+  background: rgba(255, 255, 255, .10); border-color: rgba(255, 255, 255, .22);
+}
+body.glass-dark #hero.tv-focus, body.glass-dark #hero:focus-visible {
+  background: rgba(255, 255, 255, .10); border-color: rgba(255, 255, 255, .24);
+}
+body.glass-dark .home-wide:hover, body.glass-dark .home-square:hover,
+body.glass-dark .home-wide:focus-visible, body.glass-dark .home-square:focus-visible {
+  background: rgba(255, 255, 255, .10);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, .42), inset 0 -1px 0 rgba(0, 0, 0, .35);
+}
+body.glass-dark #ext-add-btn:hover, body.glass-dark #ext-add-btn:focus-visible, body.glass-dark #ext-add-btn.tv-focus {
+  background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .22);
+}
+body.glass-dark .mc-play:hover, body.glass-dark .mc-play.tv-focus { background: rgba(255, 255, 255, .16); }
+body.glass-dark .mc-skip:hover, body.glass-dark .mc-skip.tv-focus { background: rgba(255, 255, 255, .20); }
+body.glass-dark .folder-add:hover, body.glass-dark .wide-empty-ico:hover { background: rgba(255, 255, 255, .12); }
+body.glass-dark .ob-btn:hover, body.glass-dark .ob-btn:focus-visible { background: rgba(255, 255, 255, .12); }
+
 /* 拓展页已回 L1 清透玻璃：不再覆写为墨字，沿用上方白字 + 文字投影，浅色壁纸由 body.wall-light 规则切墨色 */
 
 /* ===== 毛玻璃开关：唯一 blur 来源，不再有组件常驻或重复的 backdrop-filter ===== */

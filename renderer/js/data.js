@@ -230,6 +230,19 @@ function syncHeroBlur(data) {
 }
 
 // 壁纸平均亮度 → body.wall-light（通透玻璃上的文字自适应）；同时提取环境主色
+// 曜黑玻璃基材下卡片/面板恒为深底白字，不再需要按壁纸亮度切墨字（wall-light/wall-top-light 保持关闭）
+let wallLuma = null;      // 整图下半采样亮度（null = 尚未取样）
+let wallTopLuma = null;   // 顶部采样亮度；取样失败时为 null，回退整图亮度
+function applyWallTone() {
+  if (wallLuma === null) return;
+  const darkGlass = document.body.classList.contains('glass-dark');
+  document.body.classList.toggle('wall-light', !darkGlass && wallLuma > 0.55);
+  // 顶部区域（左上 45% × 32%）单独采样：亮天空/亮背景也切墨色，避免白字压白玻璃
+  const topLight = wallTopLuma === null ? wallLuma > 0.55 : wallTopLuma > 0.46;
+  document.body.classList.toggle('wall-top-light', !darkGlass && topLight);
+}
+export function refreshWallTone() { applyWallTone(); }
+
 function sampleLuma(container) {
   const finish = (source) => {
     const analyze = () => {
@@ -249,9 +262,7 @@ function sampleLuma(container) {
           const sat = Math.max(r, gr, b) - Math.min(r, gr, b);
           if (sat > bestSat) { bestSat = sat; br = r; bg = gr; bb = b; }
         }
-        const l = sum / (px.length / 4) / 255;
-        document.body.classList.toggle('wall-light', l > 0.55);
-        // 顶部区域（左上 45% × 32%）单独采样：亮天空/亮背景也切墨色，避免白字压白玻璃
+        wallLuma = sum / (px.length / 4) / 255;
         try {
           const ct = document.createElement('canvas');
           ct.width = 16; ct.height = 8;
@@ -260,10 +271,11 @@ function sampleLuma(container) {
           const tp = gt.getImageData(0, 0, 16, 8).data;
           let ts = 0;
           for (let j = 0; j < tp.length; j += 4) ts += 0.2126 * tp[j] + 0.7152 * tp[j + 1] + 0.0722 * tp[j + 2];
-          document.body.classList.toggle('wall-top-light', ts / (tp.length / 4) / 255 > 0.46);
+          wallTopLuma = ts / (tp.length / 4) / 255;
         } catch (e2) {
-          document.body.classList.toggle('wall-top-light', l > 0.55);
+          wallTopLuma = null;
         }
+        applyWallTone();
         document.documentElement.style.setProperty('--wall-accent', accentOf(br, bg, bb) || 'rgb(150, 132, 196)');
       } catch (e) { /* 跨域等失败保持暗色默认 */ }
     };

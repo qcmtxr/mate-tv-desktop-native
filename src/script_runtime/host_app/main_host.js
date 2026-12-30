@@ -111,7 +111,7 @@ function currentSettings() {
 
 // 关键开关：用户手动切换、低频、丢了会让下次启动状态错乱（毛玻璃/发光/歌词/时间天气/全屏）。
 // 这类变更必须"改完即落盘"，不等 saveConfig 的合批窗口；列表、翻页、布局仍走防抖。
-const CRITICAL_SETTINGS = new Set(['glass', 'glow', 'lyrics', 'showTimeWeather', 'fullscreen']);
+const CRITICAL_SETTINGS = new Set(['glass', 'darkGlass', 'glow', 'lyrics', 'showTimeWeather', 'fullscreen']);
 // 仅测试用：置 1 时把关键开关退回旧的纯防抖路径，用来证明落盘时序测试确实能抓到丢失窗口
 const FORCE_DEBOUNCE = N.getEnv('MATE_VERIFY_FORCE_DEBOUNCE') === '1';
 let lastPersist = { critical: false, ok: true };

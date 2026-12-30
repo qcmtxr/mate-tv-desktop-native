@@ -1,5 +1,5 @@
 // UI 组装与交互：首页+拓展页 / 光点指示 / 滑动切页 / Dock与文件夹自定义 / 使用历史
-import { startClock, fetchWeather, loadApps, launch, loadWallpaper, getWallpaperCache } from './data.js';
+import { startClock, fetchWeather, loadApps, launch, loadWallpaper, getWallpaperCache, refreshWallTone } from './data.js';
 import { HMOS_ICONS } from './hmos-icons.js';
 import { moveFocus, markOpener, openPanelFocus, closePanelFocus, anyPanelOpen, savePageFocus, restorePageFocus, focusElement } from './focus.js';
 
@@ -2521,10 +2521,13 @@ document.querySelectorAll('#settings-panel .set-row').forEach((row) => {
 function applyGlass(on) { document.body.classList.toggle('glass-blur', !!on); }
 function applySettings(s) {
   applyGlass(s.glass);
+  document.body.classList.toggle('glass-dark', !!s.darkGlass);
+  refreshWallTone(); // 曜黑基材恒用白字，切换后重算壁纸亮度自适应（wall-light/wall-top-light）
   document.body.classList.toggle('no-glow', !s.glow);
 }
 function populateSettings(s) {
   $('#set-glass').checked = s.glass;
+  $('#set-dark-glass').checked = !!s.darkGlass;
   $('#set-glow').checked = s.glow;
   $('#set-autostart').checked = s.autostart;
   $('#set-fullscreen').checked = !!s.fullscreen;
@@ -2572,6 +2575,7 @@ function setToggle(key, el) {
   }
 }
 $('#set-glass').addEventListener('change', (e) => setToggle('glass', e.target));
+$('#set-dark-glass').addEventListener('change', (e) => setToggle('darkGlass', e.target));
 $('#set-glow').addEventListener('change', (e) => setToggle('glow', e.target));
 $('#set-autostart').addEventListener('change', (e) => setToggle('autostart', e.target));
 $('#set-fullscreen').addEventListener('change', (e) => setToggle('fullscreen', e.target));
@@ -2610,11 +2614,12 @@ $('#set-win-bt').addEventListener('click', () => launch('ms-settings:bluetooth',
 $('#set-reset').addEventListener('click', (e) => {
   showConfirm(e.clientX, e.clientY, {
     title: '重置外观设置',
-    desc: '毛玻璃恢复关闭，指针光晕恢复开启；不影响壁纸与首页布局。',
+    desc: '毛玻璃恢复关闭，玻璃基材恢复奶白，指针光晕恢复开启；不影响壁纸与首页布局。',
     ok: '重置', danger: true,
     fn: () => {
       // 只复位外观开关；首页布局由「恢复首页布局」独立负责，重置不触碰壁纸/拓展页/应用排序
       window.desktop.setSetting('glass', false);
+      window.desktop.setSetting('darkGlass', false);
       window.desktop.setSetting('glow', true);
       toast('已重置外观设置');
     },

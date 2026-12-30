@@ -9,10 +9,10 @@ const fs = require('fs');
 const SAVE_DEBOUNCE_MS = 150;
 
 const MAX_PATH_LEN = 1024, MAX_NAME_LEN = 256, MAX_PAGES = 24, MAX_PAGE_APPS = 64;
-const SETTING_BOOL = new Set(['fullscreen', 'glass', 'glow', 'autostart', 'lyrics', 'showTimeWeather']);
+const SETTING_BOOL = new Set(['fullscreen', 'glass', 'glow', 'autostart', 'lyrics', 'showTimeWeather', 'darkGlass']);
 const SETTING_INT = new Set(['lastPage']);
 const SETTING_LIST = new Set(['removedCards', 'dockApps', 'folderApps', 'videoApps', 'musicApps']);
-const SETTING_DEFAULTS = { glass: false, glow: true, fullscreen: true, lyrics: true, showTimeWeather: true };
+const SETTING_DEFAULTS = { glass: false, glow: true, fullscreen: true, lyrics: true, showTimeWeather: true, darkGlass: false };
 
 const isStr = (v) => typeof v === 'string';
 const clampInt = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v)) ? Math.max(lo, Math.min(hi, Math.round(v))) : null;
@@ -115,6 +115,7 @@ function fullscreenOn(config) {
 function currentSettings(config, autostart) {
   return {
     glass: config.glass === true,
+    darkGlass: config.darkGlass === true, // 玻璃基材：false 奶白 / true 曜黑
     glow: config.glow !== false,
     autostart: !!autostart,
     fullscreen: fullscreenOn(config),
