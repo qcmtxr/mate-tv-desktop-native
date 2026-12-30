@@ -23,13 +23,14 @@
   /* 圆角族：Vision 12/20/24 + 实机影像卡 16 + 图标同心 14/16 */
   --r-row: 12px; --r-photo: 16px; --r-icon: 14px; --r-icon-lg: 16px;
   --r-card: 24px; --r-pill: 999px;
-  /* 统一玻璃材质（唯一基准 = B 奶白厚纱）：24% 奶白底 + 28px/1.2 磨砂 + 46% 白描边 + 底部 inset 暗线 + 24px 圆角
+  /* 统一玻璃材质（唯一基准 = B 奶白厚纱）：24% 奶白底 + 28px/1.2 磨砂 + 14% 低对比白描边 + 底部 inset 暗线 + 24px 圆角
+     描边与奶白底同色系且低于卡片填充亮度，边缘由外阴影承托，不再形成突兀白框；
      顶部亮边只由 1px 白描边承担：不再叠加 inset 0 1px 白高光，避免形成约 2px 的加粗亮边 */
   /* 玻璃材质分级：L1 轻玻璃（已确认） / L2 中玻璃 / L3 阅读玻璃 / L4 强玻璃 */
   /* 浓度 0.26→0.24：深色底上 --panel-ink 对比度 7.514→8.573（evals/criteria.yaml 测算）；
      浅色合成底 #f2f1ee 与奶白同色，该组对比不变。 */
   --glass-light-bg: rgba(250, 250, 248, .24);
-  --glass-light-border: 1px solid rgba(255, 255, 255, .46);
+  --glass-light-border: 1px solid rgba(255, 255, 255, .14);
   --glass-light-shadow: 0 12px 32px rgba(24, 26, 34, .20), inset 0 -1px 0 rgba(30, 30, 36, .08);
   --glass-light-blur: blur(28px) saturate(1.2);
   --glass-medium-bg: rgba(250, 250, 248, .70);
@@ -143,7 +144,7 @@ svg { display: block; }
 }
 #hero[hidden] { display: none !important; }
 body.page-ext #hero { display: none !important; }
-#hero.tv-focus, #hero:focus-visible { outline: none; background: rgba(255, 255, 255, .26); border-color: rgba(255, 255, 255, .58); }
+#hero.tv-focus, #hero:focus-visible { outline: none; background: rgba(255, 255, 255, .28); border-color: rgba(255, 255, 255, .24); }
 #clock {
   font-size: 44px; font-weight: 600; line-height: 46px;
   letter-spacing: .4px; font-variant-numeric: tabular-nums;
@@ -205,6 +206,8 @@ body.wall-light #ext-clock, body.wall-top-light #ext-clock { color: var(--ink); 
 .home-square { width: auto; }
 .home-wide:hover, .home-square:hover, .home-wide:focus-visible, .home-square:focus-visible {
   transform: translate3d(0, -4px, 0);
+  background: rgba(250, 250, 248, .3);
+  box-shadow: 0 16px 36px rgba(24, 26, 34, .24), inset 0 -1px 0 rgba(30, 30, 36, .08);
 }
 
 /* 文件夹卡（folder 实例通用）：272×272 正方形，纯应用网格，无标题/计数顶栏；
@@ -496,7 +499,7 @@ body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
   transition: background .18s, border-color .18s, transform .18s;
 }
 #scene-add svg { width: 12px; height: 12px; }
-#scene-add:hover, #scene-add:focus-visible { outline: none; background: rgba(255, 255, 255, .26); border-color: rgba(255, 255, 255, .55); color: #fff; }
+#scene-add:hover, #scene-add:focus-visible { outline: none; background: rgba(255, 255, 255, .28); border-color: rgba(255, 255, 255, .22); color: #fff; }
 #scene-add:active { transform: scale(.94); }
 
 /* ---------- ToolBar / Dock（Vision 高 96→102，单组≤6；用户偏好透明毛玻璃） ---------- */
@@ -768,7 +771,7 @@ body.wall-light #drawer-search { background-image: var(--drawer-search-ico-dark)
   transition: background .18s, border-color .18s, transform .18s;
 }
 #ext-add-btn:hover, #ext-add-btn:focus-visible, #ext-add-btn.tv-focus {
-  outline: none; background: rgba(255, 255, 255, .26); border-color: rgba(255, 255, 255, .55);
+  outline: none; background: rgba(255, 255, 255, .26); border-color: rgba(255, 255, 255, .22);
 }
 #ext-add-btn:active { transform: scale(.96); }
 .ext-add-ico { display: inline-flex; width: 18px; height: 18px; }
