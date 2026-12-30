@@ -23,13 +23,14 @@
   /* 圆角族：Vision 12/20/24 + 实机影像卡 16 + 图标同心 14/16 */
   --r-row: 12px; --r-photo: 16px; --r-icon: 14px; --r-icon-lg: 16px;
   --r-card: 24px; --r-pill: 999px;
-  /* 统一玻璃材质（唯一基准 = B 奶白厚纱）：24% 奶白底 + 28px/1.2 磨砂 + 46% 白描边 + 双层 inset 高光 + 24px 圆角 */
+  /* 统一玻璃材质（唯一基准 = B 奶白厚纱）：24% 奶白底 + 28px/1.2 磨砂 + 46% 白描边 + 底部 inset 暗线 + 24px 圆角
+     顶部亮边只由 1px 白描边承担：不再叠加 inset 0 1px 白高光，避免形成约 2px 的加粗亮边 */
   /* 玻璃材质分级：L1 轻玻璃（已确认） / L2 中玻璃 / L3 阅读玻璃 / L4 强玻璃 */
   /* 浓度 0.26→0.24：深色底上 --panel-ink 对比度 7.514→8.573（evals/criteria.yaml 测算）；
      浅色合成底 #f2f1ee 与奶白同色，该组对比不变。 */
   --glass-light-bg: rgba(250, 250, 248, .24);
   --glass-light-border: 1px solid rgba(255, 255, 255, .46);
-  --glass-light-shadow: 0 12px 32px rgba(24, 26, 34, .20), inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -1px 0 rgba(30, 30, 36, .08);
+  --glass-light-shadow: 0 12px 32px rgba(24, 26, 34, .20), inset 0 -1px 0 rgba(30, 30, 36, .08);
   --glass-light-blur: blur(28px) saturate(1.2);
   --glass-medium-bg: rgba(250, 250, 248, .70);
   --glass-readable-bg: rgba(250, 250, 248, .78);
@@ -1094,10 +1095,12 @@ body.glass-blur #hero::before {
 }
 /* 静态/默认壁纸：天气卡改用“同一壁纸的舞台级副本 + 高斯模糊”，彻底避开 backdrop-filter 的 GPU 局部重绘亮带。
    视频壁纸无法用 CSS 背景播放，仍走上方的 backdrop-filter 回退。 */
-body.glass-blur.hero-bg-image #hero { overflow: hidden; }
+body.glass-blur.hero-bg-image #hero { overflow: hidden; background: none; }
 body.glass-blur.hero-bg-image #hero::before {
   inset: -40px; border-radius: 0;
-  background-image: linear-gradient(rgba(250, 250, 248, .26), rgba(250, 250, 248, .26)), var(--hero-wallpaper-image);
+  /* 伪元素壁纸副本不透明，会盖住 #hero 自身底色：此处统一用全局 --glass-bg 保留单层奶白雾感，
+     同时在上一条关闭 #hero 被遮住的重复底色，避免同一区域两层白雾。 */
+  background-image: linear-gradient(var(--glass-bg), var(--glass-bg)), var(--hero-wallpaper-image);
   background-size: var(--stage-w) var(--stage-h);
   background-position: -5px 12px;
   background-repeat: no-repeat;
