@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """壁纸链路实测：用 SMOKE_USERDATA 隔离两份配置（无壁纸 / 指定图片），各截一张图做像素差异。
 
 判定：设置壁纸后画面必须与默认背景有明显像素差异（>5%），即 matetv-wallpaper:// 协议 + 渲染层生效。

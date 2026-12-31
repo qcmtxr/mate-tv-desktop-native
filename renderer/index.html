@@ -9,7 +9,6 @@
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
-  <svg width="0" height="0" style="position:absolute"><defs><clipPath id="hmos-icon-mask" clipPathUnits="objectBoundingBox"><path d="M1 0.5L0.9997 0.6108L0.9988 0.6565L0.9973 0.6915L0.9952 0.7208L0.9925 0.7465L0.9891 0.7694L0.9852 0.7902L0.9806 0.8093L0.9754 0.8269L0.9696 0.8433L0.9631 0.8585L0.9559 0.8727L0.9481 0.8859L0.9396 0.8982L0.9304 0.9097L0.9204 0.9204L0.9097 0.9304L0.8982 0.9396L0.8859 0.9481L0.8727 0.9559L0.8585 0.9631L0.8433 0.9696L0.8269 0.9754L0.8093 0.9806L0.7902 0.9852L0.7694 0.9891L0.7465 0.9925L0.7208 0.9952L0.6915 0.9973L0.6565 0.9988L0.6108 0.9997L0.5 1L0.3892 0.9997L0.3435 0.9988L0.3085 0.9973L0.2792 0.9952L0.2535 0.9925L0.2306 0.9891L0.2098 0.9852L0.1907 0.9806L0.1731 0.9754L0.1567 0.9696L0.1415 0.9631L0.1273 0.9559L0.1141 0.9481L0.1018 0.9396L0.0903 0.9304L0.0796 0.9204L0.0696 0.9097L0.0604 0.8982L0.0519 0.8859L0.0441 0.8727L0.0369 0.8585L0.0304 0.8433L0.0246 0.8269L0.0194 0.8093L0.0148 0.7902L0.0109 0.7694L0.0075 0.7465L0.0048 0.7208L0.0027 0.6915L0.0012 0.6565L0.0003 0.6108L0 0.5L0.0003 0.3892L0.0012 0.3435L0.0027 0.3085L0.0048 0.2792L0.0075 0.2535L0.0109 0.2306L0.0148 0.2098L0.0194 0.1907L0.0246 0.1731L0.0304 0.1567L0.0369 0.1415L0.0441 0.1273L0.0519 0.1141L0.0604 0.1018L0.0696 0.0903L0.0796 0.0796L0.0903 0.0696L0.1018 0.0604L0.1141 0.0519L0.1273 0.0441L0.1415 0.0369L0.1567 0.0304L0.1731 0.0246L0.1907 0.0194L0.2098 0.0148L0.2306 0.0109L0.2535 0.0075L0.2792 0.0048L0.3085 0.0027L0.3435 0.0012L0.3892 0.0003L0.5 0L0.6108 0.0003L0.6565 0.0012L0.6915 0.0027L0.7208 0.0048L0.7465 0.0075L0.7694 0.0109L0.7902 0.0148L0.8093 0.0194L0.8269 0.0246L0.8433 0.0304L0.8585 0.0369L0.8727 0.0441L0.8859 0.0519L0.8982 0.0604L0.9097 0.0696L0.9204 0.0796L0.9304 0.0903L0.9396 0.1018L0.9481 0.1141L0.9559 0.1273L0.9631 0.1415L0.9696 0.1567L0.9754 0.1731L0.9806 0.1907L0.9852 0.2098L0.9891 0.2306L0.9925 0.2535L0.9952 0.2792L0.9973 0.3085L0.9988 0.3435L0.9997 0.3892Z"/></clipPath></defs></svg>
   <!-- 壁纸层 -->
   <div id="wallpaper" class="wallpaper-default"></div>
   <div id="scrim"></div>
@@ -140,20 +139,20 @@
     </footer>
 
     <!-- 重命名小面板 -->
-    <div id="mini-prompt" hidden>
-      <input id="mini-input" type="text" maxlength="12" />
+    <div id="mini-prompt" hidden role="dialog" aria-modal="true" aria-label="重命名">
+      <input id="mini-input" type="text" maxlength="12" aria-label="新名称" />
       <button id="mini-ok">确定</button>
     </div>
 
     <!-- Toast（Vision 胶囊提示） -->
-    <div id="toast" hidden></div>
+    <div id="toast" hidden role="status" aria-live="polite" aria-atomic="true"></div>
 
     <!-- 全部应用抽屉（舞台内，跟随缩放） -->
-    <div id="drawer" hidden>
+    <div id="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawer-title">
       <div id="drawer-panel" class="glass-chip">
         <div id="drawer-head">
           <span id="drawer-title">全部应用</span>
-          <input id="drawer-search" type="text" placeholder="搜索应用…" />
+          <input id="drawer-search" type="text" placeholder="搜索应用…" aria-label="搜索应用" />
           <button id="drawer-close" title="关闭 (Esc)">✕</button>
         </div>
         <div id="drawer-grid"></div>
@@ -161,8 +160,8 @@
     </div>
 
     <!-- 控制中心（HarmonyOS 标题栏逻辑：滑杆=快捷设置） -->
-    <div id="control-pop" hidden>
-      <div class="pop-head"><span>控制中心</span><button class="pop-close" id="control-close"></button></div>
+    <div id="control-pop" hidden role="dialog" aria-modal="true" aria-label="控制中心">
+      <div class="pop-head"><span>控制中心</span><button class="pop-close" id="control-close" title="关闭 (Esc)" aria-label="关闭控制中心"></button></div>
       <div class="cc-group">系统快捷设置</div>
       <div class="cc-grid">
         <button class="cc-tile" id="cc-wifi"><span class="cc-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10 10 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.2" r="1.1" fill="currentColor" stroke="none"/></svg></span><span class="cc-name">WLAN</span><span class="cc-sub" id="cc-wifi-sub">--</span></button>
@@ -171,8 +170,8 @@
         <button class="cc-tile" id="cc-dark"><span class="cc-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg></span><span class="cc-name">深色模式</span><span class="cc-sub">系统设置</span></button>
       </div>
       <div class="cc-group">显示与声音</div>
-      <div class="cc-slider"><span class="cc-sico" data-ico="bright_reduce"></span><input type="range" id="cc-brightness" min="0" max="100" value="50" /><span class="cc-sico" data-ico="bright_plus"></span></div>
-      <div class="cc-slider"><span class="cc-sico cc-vol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l4 3.4V6.6L7 10H4z"/><path d="M15 9.3a4 4 0 0 1 0 5.4M17.5 6.9a7.4 7.4 0 0 1 0 10.2"/></svg></span><input type="range" id="cc-volume" min="0" max="100" value="0" /><span class="cc-val" id="cc-vol-val">--</span></div>
+      <div class="cc-slider"><span class="cc-sico" data-ico="bright_reduce"></span><input type="range" id="cc-brightness" min="0" max="100" value="50" aria-label="屏幕亮度" /><span class="cc-sico" data-ico="bright_plus"></span></div>
+      <div class="cc-slider"><span class="cc-sico cc-vol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l4 3.4V6.6L7 10H4z"/><path d="M15 9.3a4 4 0 0 1 0 5.4M17.5 6.9a7.4 7.4 0 0 1 0 10.2"/></svg></span><input type="range" id="cc-volume" min="0" max="100" value="0" aria-label="系统音量" /><span class="cc-val" id="cc-vol-val">--</span></div>
       <div class="cc-actions">
         <button class="set-btn" id="cc-app-settings">MateTV 设置</button>
         <button class="set-btn" id="cc-win-settings">Windows 设置</button>
@@ -181,7 +180,7 @@
 
 
     <!-- 设置面板：三分类导航（外观 / 桌面 / 系统与隐私），仅内容区滚动 -->
-    <div id="settings" hidden>
+    <div id="settings" hidden role="dialog" aria-modal="true" aria-label="MateTV 设置">
       <div id="settings-panel" class="glass-chip">
         <div id="settings-head">
           <span>MateTV 设置</span>
@@ -198,7 +197,7 @@
             <section class="set-page" data-cat="appearance">
               <div class="set-rows">
                 <div class="set-row set-wall-row">
-                  <div class="set-label-wrap"><div class="set-label">桌面壁纸</div><div class="set-desc">图片或视频背景</div></div>
+                  <div class="set-label-wrap"><div class="set-label">桌面壁纸</div><div class="set-desc">用图片或视频做背景</div></div>
                   <div class="set-ctrl set-btn-row">
                     <img id="set-thumb" alt="壁纸预览" />
                     <button class="set-btn" id="set-pick-wall">选择壁纸…</button>
@@ -206,15 +205,15 @@
                   </div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">毛玻璃效果</div><div class="set-desc">卡片与面板的磨砂效果</div></div>
+                  <div class="set-label-wrap"><div class="set-label">毛玻璃效果</div><div class="set-desc">给卡片和面板加上磨砂质感</div></div>
                   <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-glass" aria-label="毛玻璃效果" /><span></span></label></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">曜黑玻璃基材</div><div class="set-desc">卡片、面板与 Dock 的底材由奶白切换为曜黑</div></div>
+                  <div class="set-label-wrap"><div class="set-label">曜黑玻璃基材</div><div class="set-desc">把卡片、面板和 Dock 换成深色玻璃</div></div>
                   <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-dark-glass" aria-label="曜黑玻璃基材" /><span></span></label></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">指针光晕</div><div class="set-desc">指针移动时的暖白光晕</div></div>
+                  <div class="set-label-wrap"><div class="set-label">指针光晕</div><div class="set-desc">鼠标移动时带一层柔光</div></div>
                   <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-glow" aria-label="指针光晕" /><span></span></label></div>
                 </div>
                 <div class="set-presets" id="set-wall-presets" aria-label="内置壁纸"></div>
@@ -223,19 +222,19 @@
             <section class="set-page" data-cat="desktop" hidden>
               <div class="set-rows">
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">整理桌面</div><div class="set-desc">拖拽排序 Dock、影视卡与文件夹</div></div>
+                  <div class="set-label-wrap"><div class="set-label">整理桌面</div><div class="set-desc">拖动 Dock、卡片和文件夹调整位置</div></div>
                   <div class="set-ctrl"><button class="set-btn" id="set-organize">进入整理</button></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">恢复首页布局</div><div class="set-desc">找回已删除的卡片，恢复默认排列</div></div>
+                  <div class="set-label-wrap"><div class="set-label">恢复首页布局</div><div class="set-desc">找回删掉的卡片，恢复默认摆放</div></div>
                   <div class="set-ctrl"><button class="set-btn" id="set-restore-cards">恢复布局</button></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">开机自启</div><div class="set-desc">登录 Windows 后自动启动</div></div>
+                  <div class="set-label-wrap"><div class="set-label">开机自启</div><div class="set-desc">登录 Windows 后自动打开</div></div>
                   <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-autostart" aria-label="开机自启" /><span></span></label></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">全屏模式</div><div class="set-desc">任务栏自动隐藏，退出时还原</div></div>
+                  <div class="set-label-wrap"><div class="set-label">全屏模式</div><div class="set-desc">全屏显示，任务栏会自动隐藏</div></div>
                   <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-fullscreen" aria-label="全屏模式" /><span></span></label></div>
                 </div>
               </div>
@@ -243,11 +242,11 @@
             <section class="set-page" data-cat="system" hidden>
               <div class="set-rows">
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">Windows 桌面</div><div class="set-desc">最小化 MateTV，回到原桌面</div></div>
+                  <div class="set-label-wrap"><div class="set-label">Windows 桌面</div><div class="set-desc">收起 MateTV，回到原来的桌面</div></div>
                   <div class="set-ctrl"><button class="set-btn" id="set-show-desktop">显示原桌面</button></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">Windows 设置</div><div class="set-desc">系统、网络与蓝牙设置</div></div>
+                  <div class="set-label-wrap"><div class="set-label">Windows 设置</div><div class="set-desc">打开系统、网络或蓝牙设置</div></div>
                   <div class="set-ctrl set-btn-row">
                     <button class="set-btn" id="set-win-settings">全部设置</button>
                     <button class="set-btn" id="set-win-network">网络</button>
@@ -255,23 +254,23 @@
                   </div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">在线歌词匹配</div><div class="set-desc">联网匹配仅发送歌名、歌手、专辑、时长</div></div>
+                  <div class="set-label-wrap"><div class="set-label">在线歌词匹配</div><div class="set-desc">联网找歌词时，只发送歌名、歌手、专辑和时长</div></div>
                   <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-lyrics" aria-label="在线歌词匹配" /><span></span></label></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">天气与位置</div><div class="set-desc">按 IP 反查城市获取天气，关闭后停止联网</div></div>
+                  <div class="set-label-wrap"><div class="set-label">天气与位置</div><div class="set-desc">自动获取本地天气，关闭后不再联网</div></div>
                   <div class="set-ctrl"><label class="switch"><input type="checkbox" id="set-show-weather" aria-label="天气与位置" /><span></span></label></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">重置外观设置</div><div class="set-desc">毛玻璃、玻璃基材与光晕恢复默认，壁纸与布局不变</div></div>
+                  <div class="set-label-wrap"><div class="set-label">重置外观设置</div><div class="set-desc">把外观开关恢复默认，壁纸和布局不会变</div></div>
                   <div class="set-ctrl"><button class="set-btn" id="set-reset">重置…</button></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">检查更新</div><div class="set-desc">从 GitHub 获取最新版本</div></div>
+                  <div class="set-label-wrap"><div class="set-label">检查更新</div><div class="set-desc">到 GitHub 看看有没有新版本</div></div>
                   <div class="set-ctrl"><button class="set-btn" id="set-check-update">检查更新</button></div>
                 </div>
                 <div class="set-row">
-                  <div class="set-label-wrap"><div class="set-label">退出 MateTV</div><div class="set-desc">还原任务栏设置并关闭托盘常驻</div></div>
+                  <div class="set-label-wrap"><div class="set-label">退出 MateTV</div><div class="set-desc">关闭 MateTV，并把任务栏恢复原样</div></div>
                   <div class="set-ctrl"><button class="set-btn" id="set-quit">退出</button></div>
                 </div>
               </div>
@@ -282,12 +281,12 @@
     </div>
 
     <!-- 全局搜索（Ctrl+K / 状态栏搜索）：4 个快捷入口 + 应用 / 功能 / 页面单行结果 -->
-    <div id="search-pop" hidden>
+    <div id="search-pop" hidden role="dialog" aria-modal="true" aria-label="搜索">
       <div id="search-panel" class="glass-chip">
         <div id="search-head">
           <div id="search-field">
             <span class="search-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></span>
-            <input id="search-input" type="text" placeholder="搜索应用、页面或功能…" autocomplete="off" spellcheck="false" />
+            <input id="search-input" type="text" placeholder="搜索应用、页面或功能…" autocomplete="off" spellcheck="false" aria-label="搜索应用、页面或功能" />
           </div>
           <button id="search-close" title="关闭 (Esc)" aria-label="关闭搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>

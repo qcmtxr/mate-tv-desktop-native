@@ -298,8 +298,7 @@ safeHandle('launch-app', async (_e, appPath, name) => {
         console.warn('[ipc] blocked uri scheme: ' + scheme[1]);
         return false;
       }
-      N.shellOpen(appPath);
-      return true;
+      return N.shellOpen(appPath) ? true : 'open failed';
     }
   }
   const hit = apps.scanApps().some((a) => a.path.toLowerCase() === appPath.toLowerCase());

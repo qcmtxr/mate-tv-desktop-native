@@ -5,15 +5,36 @@
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
+$env:PYTHONUTF8 = "1"
 
 # 单实例互斥体：跑之前先清掉残留实例，否则 verify 测到的是旧实例
 Get-Process -Name "MateTV", "matetv-helper" -ErrorAction SilentlyContinue |
     ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 500
 
-$verify = & python (Join-Path $root "evals\verify.py") 2>&1
-$code = $LASTEXITCODE
-$verify | Out-String | Write-Host
+# verify 依赖 Pillow：固定使用 py -3.11 -B（3.13 默认环境无 Pillow）
+# 用 Process 异步读取 stdout/stderr，避免 PS5.1 的 2>&1 把 stderr 包成 ErrorRecord 污染上下文
+if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
+    Write-Host "未找到 Python 启动器 py，无法运行 evals/verify.py"
+    exit 2
+}
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = "py"
+$psi.Arguments = "-3.11 -B `"$(Join-Path $root 'evals\verify.py')`""
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$psi.StandardOutputEncoding = $utf8
+$psi.StandardErrorEncoding = $utf8
+$proc = [System.Diagnostics.Process]::Start($psi)
+$outTask = $proc.StandardOutput.ReadToEndAsync()
+$errTask = $proc.StandardError.ReadToEndAsync()
+$proc.WaitForExit()
+$verifyText = ($outTask.Result + $errTask.Result).TrimEnd()
+$code = $proc.ExitCode
+Write-Host $verifyText
 
 if ($code -eq 0) {
     Write-Host "全绿，不调用模型"
@@ -22,13 +43,13 @@ if ($code -eq 0) {
 
 $ctx = New-Object System.Collections.Generic.List[string]
 $ctx.Add("===== evals/verify.py 输出 =====")
-$ctx.Add(($verify | Out-String))
+$ctx.Add($verifyText)
 $ctx.Add("")
 $ctx.Add("===== AGENTS.md =====")
-$ctx.Add((Get-Content (Join-Path $root "AGENTS.md") -Raw))
+$ctx.Add((Get-Content (Join-Path $root "AGENTS.md") -Raw -Encoding UTF8))
 $ctx.Add("")
 $ctx.Add("===== skills/SIM.md =====")
-$ctx.Add((Get-Content (Join-Path $root "skills\SIM.md") -Raw))
+$ctx.Add((Get-Content (Join-Path $root "skills\SIM.md") -Raw -Encoding UTF8))
 $ctxPath = Join-Path $root "context.txt"
 $text = ($ctx -join ([char]13 + [char]10))
 [System.IO.File]::WriteAllText($ctxPath, $text, (New-Object System.Text.UTF8Encoding($false)))

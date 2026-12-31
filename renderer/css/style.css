@@ -23,9 +23,8 @@
   /* 圆角族：Vision 12/20/24 + 实机影像卡 16 + 图标同心 14/16 */
   --r-row: 12px; --r-photo: 16px; --r-icon: 14px; --r-icon-lg: 16px;
   --r-card: 24px; --r-pill: 999px;
-  /* 统一玻璃材质（唯一基准 = B 奶白厚纱）：24% 奶白底 + 28px/1.2 磨砂 + 14% 低对比白描边 + 底部 inset 暗线 + 24px 圆角
-     描边与奶白底同色系且低于卡片填充亮度，边缘由外阴影承托，不再形成突兀白框；
-     顶部亮边只由 1px 白描边承担：不再叠加 inset 0 1px 白高光，避免形成约 2px 的加粗亮边 */
+  /* 基础 L1 轻玻璃（非曜黑基材 / 奶白厚纱）：24% 奶白底 + 28px/1.2 磨砂 + 14% 白描边 + 底部 inset 暗线 + 28px 圆角；
+     曜黑折射玻璃（E，默认）由下方 body.glass-dark 覆写为 30% 深墨底 + blur(30px) saturate(1.45) + 22% 白边 + 顶部 inset 高光 */
   /* 玻璃材质分级：L1 轻玻璃（已确认） / L2 中玻璃 / L3 阅读玻璃 / L4 强玻璃 */
   /* 浓度 0.26→0.24：深色底上 --panel-ink 对比度 7.514→8.573（evals/criteria.yaml 测算）；
      浅色合成底 #f2f1ee 与奶白同色，该组对比不变。 */
@@ -70,6 +69,8 @@
   --shadow: 0 12px 32px rgba(0, 0, 0, .25);
   /* 动效令牌：鸿蒙弹性曲线 + 时长阶 */
   --ease-spring: cubic-bezier(.34, 1.32, .44, 1);
+  /* 仅用于 transform 的欠阻尼物理弹簧：ζ=.58、ωn=26rad/s、340ms 等距 33 点，理论峰值 1.1068；禁止挂到 transition:all */
+  --ease-spring-phys: linear(0, 0.03417, 0.12164, 0.24212, 0.37873, 0.5182, 0.65069, 0.76952, 0.87072, 0.95256, 1.01504, 1.05941, 1.08777, 1.10265, 1.10679, 1.10287, 1.09335, 1.08039, 1.06576, 1.05087, 1.03677, 1.02415, 1.01342, 1.00476, 0.99817, 0.9935, 0.99054, 0.989, 0.9886, 0.98904, 0.99008, 0.99147, 1);
   --ease-out: cubic-bezier(.22, .8, .3, 1);
   --ease-in-out: cubic-bezier(.4, 0, .2, 1);
   --t-fast: .18s; --t-mid: .28s; --t-slow: .42s;
@@ -116,12 +117,12 @@ svg { display: block; }
 /* ---------- AppBar（Vision 高 60→64） ---------- */
 #statusbar { display: flex; justify-content: flex-end; align-items: center; gap: 18px; min-height: 66px; }
 #status-icons { display: flex; align-items: center; gap: 26px; }
-/* 右上角圆钮与卡片/Dock 共用同一套「全局统一玻璃材质」（20% 深灰染底 + 28px 磨砂 +
-   28% 白描边 + 轻阴影 + 24px 圆角）；此处只保留自身形状，材质见文件下方统一材质块 */
+/* 右上角圆钮与卡片/Dock 共用同一套「全局统一玻璃材质」（默认 E：30% 深墨染底 + blur(30px) saturate(1.45) +
+   1px 白 .22 描边 + 双层外阴影 + 24px 圆角；关闭曜黑基材回落 24% 奶白 L1）；此处只保留自身形状，材质见文件下方统一材质块 */
 .status-btn {
   width: 55px; height: 55px; border-radius: 50%;
   color: #fff; display: flex; align-items: center; justify-content: center;
-  cursor: pointer; transition: background .2s;
+  cursor: pointer; transition: background-color .2s var(--ease-out);
 }
 .status-btn:hover { background: rgba(255, 255, 255, .26); }
 .status-btn svg { width: 25px; height: 25px; }
@@ -144,7 +145,7 @@ svg { display: block; }
 }
 #hero[hidden] { display: none !important; }
 body.page-ext #hero { display: none !important; }
-#hero.tv-focus, #hero:focus-visible { outline: none; background: rgba(255, 255, 255, .28); border-color: rgba(255, 255, 255, .24); }
+#hero.tv-focus, #hero:focus-visible { outline: 1px solid rgba(255, 255, 255, .24); outline-offset: -1px; background: rgba(255, 255, 255, .28); }
 #clock {
   font-size: 44px; font-weight: 600; line-height: 46px;
   letter-spacing: .4px; font-variant-numeric: tabular-nums;
@@ -206,8 +207,8 @@ body.wall-light #ext-clock, body.wall-top-light #ext-clock { color: var(--ink); 
 .home-square { width: auto; }
 .home-wide:hover, .home-square:hover, .home-wide:focus-visible, .home-square:focus-visible {
   transform: translate3d(0, -4px, 0);
-  background: rgba(250, 250, 248, .3);
-  box-shadow: 0 16px 36px rgba(24, 26, 34, .24), inset 0 -1px 0 rgba(30, 30, 36, .08);
+  background-color: rgba(250, 250, 248, .3);
+  box-shadow: 0 1px 2px rgba(24, 26, 34, .18), 0 16px 36px rgba(24, 26, 34, .24), 0 0 0 1px rgba(20, 22, 28, .12), inset 0 1px 0 rgba(255, 255, 255, .60), inset 0 8px 14px -10px rgba(255, 255, 255, .34), inset 0 -10px 16px -12px rgba(30, 30, 36, .16), inset 0 -1px 0 rgba(30, 30, 36, .10);
 }
 
 /* 文件夹卡（folder 实例通用）：272×272 正方形，纯应用网格，无标题/计数顶栏；
@@ -230,9 +231,6 @@ body.wall-light #ext-clock, body.wall-top-light #ext-clock { color: var(--ink); 
 }
 .home-folder .hf-grid .mini-btn:hover, .home-folder .hf-grid .mini-btn.tv-focus { transform: none; }
 .home-folder .hf-grid .mini-btn:focus-visible { outline: none; }
-/* 方形源图标（如 PotPlayer）统一裁成与其它应用一致的圆角 */
-.home-folder .hf-grid .mini-btn .tile,
-.home-folder .hf-grid .mini-btn .tile img { clip-path: none; border-radius: 14px; }
 .home-folder[data-cols="3"] .hf-grid .mini-btn .tile {
   width: 62px; height: 62px; border-radius: 17px; font-size: var(--fp24);
   box-shadow: 0 4px 10px rgba(0, 0, 0, .24), inset 0 1px 0 rgba(255, 255, 255, .18);
@@ -417,7 +415,7 @@ body.wall-light #ext-clock, body.wall-top-light #ext-clock { color: var(--ink); 
 .mc-skip:active { transform: scale(.94); }
 .mc-play {
   width: 42px; height: 42px; border-radius: 50%;
-  /* 播放/暂停键回 L1 轻玻璃：与全局统一材质同参（26% 奶白底 + 白描边 + 双层 inset 高光），仅保留正圆轮廓与白图标 */
+  /* 播放/暂停键回 L1 轻玻璃：走统一玻璃令牌（E 下由 body.glass-dark 覆写为与上一首/下一首同层的白 14% 材质），仅保留正圆轮廓与白图标 */
   background: var(--glass-bg); border: var(--glass-border);
   color: #fff; box-shadow: var(--glass-shadow);
 }
@@ -485,24 +483,39 @@ body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
    Dock 随任务栏上移，指示条不跟着动就会错位 / 与 Dock 重叠。 */
 #scene-bar { position: absolute; left: 0; right: 0; bottom: calc(var(--tb) + 125px); display: flex; justify-content: center; align-items: center; }
 #scene-pill {
+  position: relative;
   display: flex; align-items: center; gap: 12px;
   background: none; padding: 0; box-shadow: none;
 }
-.scene-dot { width: 6px; height: 6px; border-radius: 3px; border: none; padding: 0; cursor: pointer; background: var(--paper-3); transition: all .3s cubic-bezier(.2, .8, .25, 1); }
+/* 透明悬停桥：覆盖圆点与「+」之间的空隙，鼠标移向「+」时不会因离开圆点而让它消失 */
+#scene-pill::after { content: ''; position: absolute; left: 100%; top: 50%; width: 36px; height: 36px; transform: translateY(-50%); }
+.scene-dot { width: 6px; height: 6px; border-radius: 3px; border: none; padding: 0; cursor: pointer; background: var(--paper-3); transition: width .3s var(--ease-out), background-color .3s var(--ease-out), box-shadow .3s var(--ease-out); }
 .scene-dot:hover { background: rgba(255, 255, 255, .8); }
 .scene-dot.active { width: 13px; background: #fff; box-shadow: 0 0 8px rgba(255, 255, 255, .42); }
 .scene-dot:focus-visible { outline: none; background: rgba(255, 255, 255, .8); }
-/* 「+」不再是悬在圆点右侧的细线图标：与圆点同组，改成和右上角圆钮同一套
-   小号圆形玻璃键（同比例：20px 圆钮 + 12px 图标），并与圆点共用同一个 flex 组 */
+/* 「+」与页码圆点同属极简指示条：默认隐藏，悬停/聚焦指示条时才出现，不破坏静止态的圆点节奏 */
 #scene-add {
-  flex: none; width: 20px; height: 20px;
-  cursor: pointer; color: rgba(255, 255, 255, .92);
+  position: absolute; left: 100%; top: 50%; z-index: 1; width: 24px; height: 24px; margin-left: 6px;
+  transform: translateY(-50%); border-radius: 50%; opacity: 0; pointer-events: none;
+  cursor: pointer; color: rgba(255, 255, 255, .62);
   display: flex; align-items: center; justify-content: center;
-  transition: background .18s, border-color .18s, transform .18s;
+  background: transparent; border: 0; box-shadow: none;
+  transition: opacity .18s, background-color .18s, color .18s, transform .18s;
 }
-#scene-add svg { width: 12px; height: 12px; }
-#scene-add:hover, #scene-add:focus-visible { outline: none; background: rgba(255, 255, 255, .28); border-color: rgba(255, 255, 255, .22); color: #fff; }
-#scene-add:active { transform: scale(.94); }
+#scene-pill:hover #scene-add, #scene-pill:focus-within #scene-add { opacity: 1; pointer-events: auto; }
+#scene-add svg { display: none; }
+#scene-add::before {
+  content: ''; width: 12px; height: 12px; border: 1px solid currentColor; border-radius: 50%;
+}
+#scene-add::after {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px;
+  transform: translate(-50%, -50%);
+  background:
+    linear-gradient(currentColor, currentColor) center / 6px 1.2px no-repeat,
+    linear-gradient(currentColor, currentColor) center / 1.2px 6px no-repeat;
+}
+#scene-add:hover, #scene-add:focus-visible { outline: none; background: rgba(255, 255, 255, .10); color: #fff; }
+#scene-add:active { transform: translateY(-50%) scale(.94); }
 
 /* ---------- ToolBar / Dock（Vision 高 96→102，单组≤6；用户偏好透明毛玻璃） ---------- */
 /* Dock 脱离常规流贴底：bottom = 任务栏高度 + 15px，
@@ -535,7 +548,7 @@ body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
   background: rgba(12, 12, 20, .88); border: 1px solid rgba(255, 255, 255, .09);
   color: #fff; font-size: var(--fp12); font-weight: 400;
   padding: 5px 10px; border-radius: 8px; white-space: nowrap;
-  opacity: 0; pointer-events: none; transition: all .2s;
+  opacity: 0; pointer-events: none; transition: opacity .2s var(--ease-out), transform .2s var(--ease-out);
 }
 .dock-item:hover::after, .dock-item:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
 /* MateTV：两组独立玻璃 Dock 之间的浅白实线 */
@@ -549,7 +562,6 @@ body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
 /* ---------- 弹层通用（统一玻璃材质由下方「全局统一玻璃材质」块提供） ---------- */
 #drawer, #settings {
   position: absolute; inset: 0; z-index: 10;
-  background: rgba(5, 5, 12, .35);
   display: flex; align-items: center; justify-content: center;
 }
 #settings { z-index: 12; }
@@ -565,7 +577,7 @@ body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
   width: 29px; height: 29px; border-radius: 50%;
   background: var(--panel-icon-bg); border: 1px solid var(--ink-line);
   color: var(--ink-2); cursor: pointer; display: flex; align-items: center; justify-content: center;
-  transition: all .2s;
+  transition: background-color .2s var(--ease-out), color .2s var(--ease-out);
 }
 #drawer-close svg, #settings-close svg { width: 12px; height: 12px; }
 #drawer-close:hover, #settings-close:hover { background: var(--panel-icon-hover); color: var(--ink); }
@@ -584,12 +596,13 @@ body.wall-light #drawer-search { background-image: var(--drawer-search-ico-dark)
 #drawer-grid { overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; padding-right: 5px; }
 #drawer-grid::-webkit-scrollbar { width: 5px; }
 #drawer-grid::-webkit-scrollbar-thumb { background: var(--panel-track); border-radius: 3px; }
+.drawer-empty { grid-column: 1 / -1; text-align: center; padding: 30px 0; color: var(--ink-2); font-size: 13px; }
 .drawer-app {
   display: flex; align-items: center;
   border-radius: var(--r-row);
   border: 1px solid transparent;
   color: var(--ink); font-size: var(--fp14); cursor: pointer;
-  transition: all .18s; outline: none;
+  transition: transform .22s var(--ease-spring-phys), background-color .18s var(--ease-out), border-color .18s var(--ease-out); outline: none;
 }
 .drawer-app:hover, .drawer-app:focus-visible { background: var(--panel-fill-hover); border-color: var(--ink-line); transform: translateY(-2px); }
 .drawer-app .tile { flex: none; }
@@ -598,7 +611,6 @@ body.wall-light #drawer-search { background-image: var(--drawer-search-ico-dark)
 /* ---------- 全局搜索（与抽屉/设置同一套白玻璃 + 墨色层级） ---------- */
 #search-pop {
   position: absolute; inset: 0; z-index: 13;
-  background: rgba(5, 5, 12, .35);
   display: flex; align-items: flex-start; justify-content: center;
   padding-top: 88px;
 }
@@ -719,10 +731,12 @@ body.wall-light #drawer-search { background-image: var(--drawer-search-ico-dark)
 .set-rows .set-row:first-child { border-top: 0; }
 .set-label-wrap { min-width: 0; }
 .set-label { font-size: var(--fp16); font-weight: 500; color: var(--ink); line-height: 1.4; }
-.set-desc { margin-top: 4px; font-size: var(--fp12); color: var(--ink-2); line-height: 1.55; text-wrap: pretty; }
+.set-desc { margin-top: 4px; font-size: var(--fp14); color: var(--ink-2); line-height: 1.55; text-wrap: pretty; }
 /* 设置面板控件列固定宽度并右对齐：不同行的控件起止位置一致 */
 .set-btn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.set-ctrl { flex: none; display: flex; align-items: center; gap: 8px; min-width: 240px; justify-content: flex-end; }
+.set-ctrl { flex: none; display: flex; align-items: center; gap: 8px; min-width: 220px; justify-content: flex-end; }
+/* 开关行控件仅 40px 宽，不为它预留按钮列宽，避免说明文字被挤成两行孤字 */
+#settings-panel .set-row:has(.switch) .set-ctrl { min-width: 120px; }
 #set-thumb { width: 86px; height: 48px; object-fit: cover; border-radius: 8px; border: 1px solid var(--ink-line); background: linear-gradient(140deg, #2b2140, #151024); }
 /* 内置壁纸：设置页一条紧凑缩略图带，不占 .set-row，不改变设置行高契约 */
 .set-presets { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 0 8px; border-bottom: 1px solid var(--ink-line); }
@@ -734,12 +748,13 @@ body.wall-light #drawer-search { background-image: var(--drawer-search-ico-dark)
 .set-btn {
   padding: 7px 12px; border-radius: 10px;
   background: var(--panel-fill); border: 1px solid var(--ink-line);
-  color: var(--ink); font-size: var(--fp14); cursor: pointer; transition: all .18s;
+  color: var(--ink); font-size: var(--fp14); cursor: pointer;
+  transition: background-color .18s var(--ease-out), border-color .18s var(--ease-out), box-shadow .18s var(--ease-out);
 }
 .set-btn:hover { background: var(--panel-fill-hover); }
 .set-btn:focus-visible { outline: none; background: var(--panel-fill-hover); box-shadow: none; }
 /* 设置内按钮紧凑化：与 31px 开关同一行高节奏；控制中心按钮仍走全局 65px 规格 */
-#settings-panel .set-btn { height: 48px; padding: 0 20px; }
+#settings-panel .set-btn { height: 48px; padding: 0 16px; }
 #settings-panel .set-btn.tv-focus, #settings-panel .set-btn:focus-visible { background: var(--panel-fill-hover); box-shadow: 0 0 0 2px var(--accent); }
 /* Connect 开关：track 1.8:1 全圆角 / knob 80% / OFF 白60% / ON #0A59F7 */
 .switch { position: relative; width: 40px; height: 22px; flex: none; }
@@ -843,7 +858,7 @@ body.wall-light .ext-empty-label { color: var(--ink); text-shadow: none; }
   transform: translateX(-50%) translateY(8px);
   background: rgba(28, 29, 36, .82); color: #fff;
   font-size: var(--fp14); padding: 10px 18px; border-radius: var(--r-pill);
-  opacity: 0; pointer-events: none; transition: all .25s cubic-bezier(.2, .8, .25, 1);
+  opacity: 0; pointer-events: none; transition: opacity .2s var(--ease-out), transform .28s var(--ease-spring);
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 #toast[hidden] { display: none; }
@@ -851,16 +866,23 @@ body.wall-light .ext-empty-label { color: var(--ink); text-shadow: none; }
 /* ---------- 追光光标 ---------- */
 #cursor-glow {
   position: fixed; left: 0; top: 0; z-index: 6;
-  width: 192px; height: 192px; margin: -96px 0 0 -96px;
+  width: 112px; height: 112px; margin: -56px 0 0 -56px;
   border-radius: 50%; pointer-events: none;
-  background: radial-gradient(circle, rgba(255, 255, 255, .95) 0 3px, rgba(255, 240, 210, .28) 4px 13px, rgba(255, 240, 210, .08) 42%, transparent 70%);
+  background: radial-gradient(circle, rgba(255,246,232,.46) 0, rgba(255,244,226,.22) 7px, rgba(255,242,220,.08) 18px, rgba(255,242,220,.02) 42%, transparent 68%);
+  opacity: 0; transition: opacity .16s var(--ease-out);
   will-change: transform;
 }
+#cursor-glow.is-on-light {
+  background: radial-gradient(circle, rgba(255,168,84,.30) 0, rgba(255,168,84,.15) 7px, rgba(255,168,84,.05) 18px, rgba(255,168,84,.012) 42%, transparent 68%);
+}
+#cursor-glow.is-visible { opacity: 1; transition: none; }
 body.no-glow #cursor-glow { display: none; }
 
 /* ===== 融合 智慧屏.sketch（1280×720 ×1.2）+ AppIcon 官方形状 ===== */
-/* 官方图标形状：方∩圆 squircle（keyline 实测比例推导），作用于所有应用图标 */
-.tile, .tile img, .dock-item img { clip-path: url(#hmos-icon-mask); border-radius: 0; }
+/* 应用图标统一原生 CSS 圆角（22.5% 比例，.tile 裁内部 img，Dock 裁 img 保留外部名称气泡） */
+.tile, .tile img { clip-path: none; border-radius: 22.5%; }
+.tile { overflow: hidden; }
+.dock-item img { clip-path: none; border-radius: 14px; }
 /* 图标源已升级为 256px 原生大图：contain 避免非方形图标被裁切拉伸，
    同时禁用浏览器原生图片拖拽（整理模式由 pointer 事件接管） */
 .tile img, .dock-item img { object-fit: contain; -webkit-user-drag: none; user-select: none; }
@@ -886,7 +908,8 @@ body.no-glow #cursor-glow { display: none; }
 .switch { width: 58px; height: 31px; }
 .switch span::after { width: 26px; height: 26px; top: 2.5px; left: 2.5px; background: #e5e5e5; }
 .switch input:checked + span::after { left: 29px; background: #fff; }
-#settings-panel { max-height: 82%; overflow: hidden; }
+/* 固定面板高度：三个分类切换时面板不再上下伸缩，内容超出时由 .set-rows 内部滚动 */
+#settings-panel { height: 475px; max-height: 82%; overflow: hidden; }
 /* 窄窗口：舞台整体缩小，字号与点击目标站内放大，内容区滚动 */
 @media (max-width: 1280px) {
   #settings-panel { width: 820px; }
@@ -930,7 +953,7 @@ body.wall-top-light .status-btn, body.wall-top-light .avatar { color: var(--ink)
   column-gap: 10px; row-gap: 1px; text-align: left;
   padding: 11px 26px 11px 11px; border-radius: var(--r-row);
   background: var(--panel-fill); border: 1px solid var(--ink-line);
-  cursor: pointer; transition: background .18s, border-color .18s; color: var(--ink);
+  cursor: pointer; transition: background-color .18s var(--ease-out), border-color .18s var(--ease-out); color: var(--ink);
 }
 .cc-tile:hover { background: var(--panel-fill-hover); }
 .cc-tile::after {
@@ -992,13 +1015,14 @@ body.wall-top-light .status-btn, body.wall-top-light .avatar { color: var(--ink)
 body.wall-light .folder-add { border-color: rgba(28, 29, 36, .35); background: rgba(255, 255, 255, .25); color: var(--ink-2); }
 body.wall-light .folder-add:hover { background: rgba(255, 255, 255, .5); color: var(--ink); }
 
-/* ===== 全局统一玻璃材质（唯一基准 = B 奶白厚纱，全部来自 :root 变量） =====
-   rgba(250,250,248,.26) / blur(28px) saturate(1.2) / 1px 白 .46 / 双层 inset 高光 / 轻阴影 / 24px 圆角。
+/* ===== 全局统一玻璃材质（全部来自 :root 变量） =====
+   默认 E（body.glass-dark）：rgba(22,24,34,.30) / blur(30px) saturate(1.45) / 1px 白 .22 / inset 顶高光 .30 + 底 .06 /
+   外阴影 0 22px 52px .44 + 0 3px 10px .22 / 24px 圆角；关闭曜黑基材回落 L1 奶白（.24 / blur(28px) saturate(1.2) / 白 .14）。
    所有桌面级玻璃卡片、Dock、状态钮、时钟、拓展页、音乐卡与弹层面板共用这一套；
    圆形/胶囊控件只保留自身轮廓，材质完全一致。默认清透 = 只有染底+描边+阴影；
    body.glass-blur（毛玻璃开关）打开后全体统一加 --glass-blur。 */
 .home-wide, .home-square, .home-folder, .dock-group, #hero, #ext-panel,
-.status-btn, .avatar, #ext-clock, #scene-add, #organize-bar,
+.status-btn, .avatar, #ext-clock, #organize-bar,
 #drawer-panel, #settings-panel, #search-panel, #control-pop, #ctx-menu, #ctx-submenu, #mini-prompt {
   background: var(--glass-bg);
   border: var(--glass-border);
@@ -1006,7 +1030,7 @@ body.wall-light .folder-add:hover { background: rgba(255, 255, 255, .5); color: 
   border-radius: var(--glass-radius);
 }
 /* 轮廓例外：55px 圆钮、20px 页码加号保持正圆；拓展页小时钟与整理工具条保持胶囊 */
-.status-btn, .avatar, #scene-add { border-radius: 50%; }
+.status-btn, .avatar { border-radius: 50%; }
 #ext-clock, #organize-bar { border-radius: var(--r-pill); }
 
 /* 弹层内部语义色：默认暗壁纸白字；body.wall-light（浅色壁纸）切回墨字 + 浅色内部填充 */
@@ -1035,12 +1059,12 @@ body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-p
 }
 /* 材质分级：L2 中玻璃 / L3 阅读玻璃 / L4 强玻璃
    —— 外框的描边、阴影、圆角与模糊仍走全局玻璃令牌，只有底色按等级递增。 */
-/* 拓展页面板回 L1 清透玻璃（与首页卡片 / Dock 同语言，走统一块的 --glass-bg .26 + 白字），
+/* 拓展页面板回 L1 清透玻璃（与首页卡片 / Dock 同语言，走统一块的 --glass-bg（E 下为 .30 深墨）+ 白字），
    不再列入 L2 中玻璃；下方墨字/壁纸反色也只作用于真正的 L2–L4 弹层。 */
-#control-pop, #drawer-panel { background: var(--glass-medium-bg); }               /* L2 .70 */
-#settings-panel, #search-panel { background: var(--glass-readable-bg); }          /* L3 .78 */
-#ctx-menu, #ctx-submenu, #mini-prompt { background: var(--glass-solid-bg); }     /* L4 .86 */
-/* L2–L4 为浅底固定墨字：与壁纸明暗、毛玻璃开关均解耦，文字对比不随壁纸漂移 */
+#control-pop, #drawer-panel { background: var(--glass-medium-bg); }               /* L2：奶白 .70 / E .78 */
+#settings-panel, #search-panel { background: var(--glass-readable-bg); }          /* L3：奶白 .78 / E .88 */
+#ctx-menu, #ctx-submenu, #mini-prompt { background: var(--glass-solid-bg); }     /* L4：奶白 .86 / E .94 */
+/* 默认奶白基材下 L2–L4 为浅底固定墨字；body.glass-dark 覆写为深底白字（见下方） */
 #control-pop, #drawer-panel, #settings-panel, #search-panel, #ctx-menu, #ctx-submenu, #mini-prompt {
   color: var(--text-primary);
   --ink: var(--text-primary);
@@ -1055,10 +1079,10 @@ body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-p
   --panel-track: rgba(41, 41, 41, .18);
   --panel-switch-off: rgba(41, 41, 41, .18);
   --panel-danger: #a8301f;
-  /* 分组承托：磁贴 / 滑杆组坐在奶白纸面上，关闭模糊时隔离底层图标 */
+  /* 分组承托：非曜黑下坐在奶白纸面上，E 下 --cc-paper 为白 .06 深底承托；关闭模糊时隔离底层图标 */
   --cc-paper: rgba(255, 255, 255, .46);
 }
-/* 浅色壁纸覆写：L2–L4 恒为浅底墨字，不再需要壁纸相关的反向令牌 */
+/* 浅色壁纸覆写：非曜黑（奶白）基材下 L2–L4 统一浅底墨字；body.glass-dark 覆写优先级更高，保持深底白字 */
 body.wall-light #drawer-panel, body.wall-light #search-panel,
 body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-prompt {
   color: var(--text-primary);
@@ -1076,18 +1100,15 @@ body.wall-light #ctx-menu, body.wall-light #ctx-submenu, body.wall-light #mini-p
   --panel-danger: #a8301f;
 }
 
-/* ===== 曜黑玻璃基材（设置 → 外观「曜黑玻璃基材」，body.glass-dark）=====
-   对标 Apple 深色材质（systemMaterialDark / secondaryLabel / systemBlue）：
-   - 底材取中性炭灰 #2C2C2E 系（R=G=B，不带蓝调），提高不透明度压住壁纸串色
-   - 描边收细到 10% 白，边缘由更深的外阴影承托；模糊略加厚（30px）
-   - 面板文字：主白 / 次 rgba(235,235,245,.60) / 三 rgba(235,235,245,.34)（Apple 深色 label 阶）
-   - 强调色切 Apple 深色系统蓝 #0A84FF / 危险色 #FF453A
-   描边结构、圆角与阴影语法仍与浅色共用同一套令牌，浅色壁纸墨字自适应由 data.js 停用。 */
+/* ===== 深墨折射玻璃基材（设置 → 外观「曜黑玻璃基材」，body.glass-dark，默认开启）=====
+   E 方案：L1 30% 深墨蓝灰底 + blur(30px) saturate(1.45) + 22% 白描边 + 顶部内高光与双层外阴影；
+   毛玻璃开关只切 backdrop-filter 模糊，两种状态共用同一 --glass-bg，不改染底颜色浓度；
+   L2–L4 面板仍用高不透明底材。 */
 body.glass-dark {
-  --glass-bg: rgba(44, 44, 46, .62);
-  --glass-border: 1px solid rgba(255, 255, 255, .10);
-  --glass-shadow: 0 14px 36px rgba(0, 0, 0, .46), inset 0 -1px 0 rgba(0, 0, 0, .30);
-  --glass-blur: blur(30px) saturate(1.25);
+  --glass-bg: rgba(22, 24, 34, .30);
+  --glass-border: 1px solid rgba(255, 255, 255, .22);
+  --glass-shadow: 0 22px 52px rgba(0, 0, 0, .44), 0 3px 10px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .30), inset 0 -1px 0 rgba(255, 255, 255, .06);
+  --glass-blur: blur(30px) saturate(1.45);
   --glass-medium-bg: rgba(44, 44, 46, .78);
   --glass-readable-bg: rgba(36, 36, 38, .88);
   --glass-solid-bg: rgba(36, 36, 38, .94);
@@ -1112,25 +1133,54 @@ body.glass-dark #mini-prompt {
   --panel-danger: #ff453a;
   --cc-paper: rgba(255, 255, 255, .06);
 }
+/* 设置面板辅助文字（说明/未选中分类/版本号/壁纸标签）在曜黑底上提一档对比度，避免小字发灰 */
+body.glass-dark #settings-panel { --ink-2: rgba(235, 235, 245, .74); }
 /* 曜黑基材下的悬停/焦点：低强度白光（Apple 深色材质 hover 约 8%），描边 14% */
 body.glass-dark .status-btn:hover, body.glass-dark .status-btn:focus-visible,
-body.glass-dark .avatar:hover, body.glass-dark .avatar:focus-visible,
-body.glass-dark #scene-add:hover, body.glass-dark #scene-add:focus-visible,
-body.glass-dark .mc-play[data-mode="open"]:hover, body.glass-dark .mc-play[data-mode="open"].tv-focus {
+body.glass-dark .avatar:hover, body.glass-dark .avatar:focus-visible {
   background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .14);
 }
 body.glass-dark #hero.tv-focus, body.glass-dark #hero:focus-visible {
-  background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .16);
+  background: rgba(30, 32, 44, .36); border-color: rgba(255, 255, 255, .24);
 }
 body.glass-dark .home-wide:hover, body.glass-dark .home-square:hover,
 body.glass-dark .home-wide:focus-visible, body.glass-dark .home-square:focus-visible {
-  background: rgba(255, 255, 255, .08);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, .48), inset 0 -1px 0 rgba(0, 0, 0, .30);
+  background-color: rgba(30, 32, 44, .36);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .30), 0 26px 60px rgba(0, 0, 0, .50), 0 4px 12px rgba(0, 0, 0, .24), 0 0 0 1px rgba(0, 0, 0, .10), inset 0 1px 0 rgba(255, 255, 255, .38), inset 0 8px 14px -10px rgba(255, 255, 255, .24), inset 0 -12px 18px -12px rgba(0, 0, 0, .26), inset 0 -1px 0 rgba(255, 255, 255, .06);
 }
 body.glass-dark #ext-add-btn:hover, body.glass-dark #ext-add-btn:focus-visible, body.glass-dark #ext-add-btn.tv-focus {
   background: rgba(255, 255, 255, .10); border-color: rgba(255, 255, 255, .14);
 }
-body.glass-dark .mc-play:hover, body.glass-dark .mc-play.tv-focus { background: rgba(255, 255, 255, .14); }
+/* 音乐卡播放键：与同排上一首/下一首同一层白光材质（14% 白底 + 22% 白边 + 顶缘高光），
+   不再叠第二层深墨染底/嵌套模糊与卡片级大阴影；悬停/焦点提到 22% */
+body.glass-dark .home-music .mc-play:not([data-mode="open"]) {
+  background: rgba(255, 255, 255, .14);
+  border-color: rgba(255, 255, 255, .22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30), 0 2px 8px rgba(0, 0, 0, .18);
+}
+body.glass-dark .home-music .mc-play:not([data-mode="open"]):hover,
+body.glass-dark .home-music .mc-play:not([data-mode="open"]).tv-focus {
+  background: rgba(255, 255, 255, .22);
+  border-color: rgba(255, 255, 255, .22);
+}
+body.glass-dark .home-music .mc-play:not([data-mode="open"]):disabled:hover,
+body.glass-dark .home-music .mc-play:not([data-mode="open"]):disabled:active {
+  background: rgba(255, 255, 255, .14);
+}
+/* 「打开应用 / 打开音乐库」胶囊：黑基 8% 白微抬底 + 同构收敛内倒角（hover 13%），圆角 16px 呼应外卡 24px；
+   1px 渐变镂空描边复用下方卡片公共 ::after 规则（与外卡同源，不重复维护 mask 模板） */
+body.glass-dark .home-music .mc-play[data-mode="open"] {
+  position: relative;
+  border: 0;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .26), 0 3px 8px rgba(0, 0, 0, .20), 0 0 0 1px rgba(0, 0, 0, .14), inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 6px 10px -8px rgba(255, 255, 255, .16), inset 0 -8px 12px -10px rgba(0, 0, 0, .24), inset 0 -1px 0 rgba(255, 255, 255, .06);
+}
+body.glass-dark .home-music .mc-play[data-mode="open"]:hover,
+body.glass-dark .home-music .mc-play[data-mode="open"].tv-focus {
+  background: rgba(255, 255, 255, .13);
+  transform: none;
+}
 body.glass-dark .mc-skip:hover, body.glass-dark .mc-skip.tv-focus { background: rgba(255, 255, 255, .16); }
 body.glass-dark .folder-add:hover, body.glass-dark .wide-empty-ico:hover { background: rgba(255, 255, 255, .10); }
 body.glass-dark .ob-btn:hover, body.glass-dark .ob-btn:focus-visible { background: rgba(255, 255, 255, .10); }
@@ -1139,41 +1189,19 @@ body.glass-dark .ob-btn:hover, body.glass-dark .ob-btn:focus-visible { backgroun
 
 /* ===== 毛玻璃开关：唯一 blur 来源，不再有组件常驻或重复的 backdrop-filter ===== */
 body.glass-blur .home-wide, body.glass-blur .home-square, body.glass-blur .home-folder,
-body.glass-blur .dock-group, body.glass-blur #ext-panel,
-body.glass-blur .status-btn, body.glass-blur .avatar, body.glass-blur #ext-clock, body.glass-blur #scene-add,
+body.glass-blur #hero, body.glass-blur .dock-group, body.glass-blur #ext-panel,
+body.glass-blur .status-btn, body.glass-blur .avatar, body.glass-blur #ext-clock,
 body.glass-blur #organize-bar,
-body.glass-blur .home-music .mc-play,
+body.glass-blur:not(.glass-dark) .home-music .mc-play,
 body.glass-blur #drawer-panel, body.glass-blur #settings-panel, body.glass-blur #search-panel,
 body.glass-blur #control-pop, body.glass-blur #ctx-menu, body.glass-blur #ctx-submenu, body.glass-blur #mini-prompt {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
 }
-/* 天气卡：blur 放进独立伪元素层，底/描边/阴影仍留在 #hero。
-   否则打开控制中心触发局部重绘时，Chromium 会把时钟文字/局部 damage 混入 backdrop，
-   在卡片上留下竖直亮带。伪元素只做模糊，不承载内容，也保留圆角裁剪。 */
-body.glass-blur #hero { isolation: isolate; }
-body.glass-blur #hero::before {
-  content: ''; position: absolute; inset: 0; border-radius: inherit; z-index: -1;
-  pointer-events: none;
-  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-}
-/* 静态/默认壁纸：天气卡改用“同一壁纸的舞台级副本 + 高斯模糊”，彻底避开 backdrop-filter 的 GPU 局部重绘亮带。
-   视频壁纸无法用 CSS 背景播放，仍走上方的 backdrop-filter 回退。 */
-body.glass-blur.hero-bg-image #hero { overflow: hidden; background: none; }
-body.glass-blur.hero-bg-image #hero::before {
-  inset: -40px; border-radius: 0;
-  /* 伪元素壁纸副本不透明，会盖住 #hero 自身底色：此处统一用全局 --glass-bg 保留单层奶白雾感，
-     同时在上一条关闭 #hero 被遮住的重复底色，避免同一区域两层白雾。 */
-  background-image: linear-gradient(var(--glass-bg), var(--glass-bg)), var(--hero-wallpaper-image);
-  background-size: var(--stage-w) var(--stage-h);
-  background-position: -5px 12px;
-  background-repeat: no-repeat;
-  backdrop-filter: none; -webkit-backdrop-filter: none;
-  filter: blur(28px) saturate(1.2);
-}
-
-/* 浅色壁纸：圆形加号切墨色图标（材质不变） */
+/* 浅色壁纸：加号切墨色图标 */
 body.wall-light #scene-add, body.wall-top-light #scene-add { color: var(--ink); }
+body.wall-light #scene-add:hover, body.wall-light #scene-add:focus-visible,
+body.wall-top-light #scene-add:hover, body.wall-top-light #scene-add:focus-visible { background: rgba(0, 0, 0, .08); }
 
 /* 文件夹卡空态（无应用时：虚线添加键占满网格） */
 .wide-empty {
@@ -1188,7 +1216,7 @@ body.wall-light .wide-empty { color: var(--ink-2); text-shadow: none; }
   border: 1.5px dashed rgba(255, 255, 255, .5);
   display: flex; align-items: center; justify-content: center;
   cursor: pointer; color: rgba(255, 255, 255, .8);
-  transition: all .18s;
+  transition: background-color .18s var(--ease-out), border-color .18s var(--ease-out), color .18s var(--ease-out);
 }
 .wide-empty-ico:hover { background: rgba(255, 255, 255, .25); color: #fff; }
 body.wall-light .wide-empty-ico { border-color: var(--ink-line); color: var(--ink-2); }
@@ -1251,7 +1279,8 @@ body.wall-light .wide-empty-ico:hover { background: rgba(255, 255, 255, .5); col
   display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px;
   border-radius: var(--r-pill); border: 1px solid rgba(255, 255, 255, .2);
   background: rgba(255, 255, 255, .12); color: #fff; cursor: pointer;
-  font-size: var(--fp12); font-family: inherit; white-space: nowrap; transition: all .18s;
+  font-size: var(--fp12); font-family: inherit; white-space: nowrap;
+  transition: background-color .18s var(--ease-out), border-color .18s var(--ease-out), color .18s var(--ease-out);
 }
 .ob-btn:hover { background: rgba(255, 255, 255, .28); }
 .ob-btn:focus-visible { outline: none; background: rgba(255, 255, 255, .28); }
@@ -1381,8 +1410,15 @@ body.organizing .ext-app:hover { transform: none; }
 .scene.active[data-scene="home"] #home-row > *:nth-child(4) { animation-delay: .15s; }
 @keyframes card-in { from { transform: translateY(16px) scale(.985); } to { transform: none; } }
 
-/* ---------- 弹层：遮罩淡入 + 面板弹性入场（面板只动 transform，同场景切换理由：否则模糊要等动画结束才出现） ---------- */
-#drawer:not([hidden]), #settings:not([hidden]), #search-pop:not([hidden]) { animation: overlay-in .22s var(--ease-out); }
+/* ---------- 弹层：遮罩淡入 + 面板弹性入场（面板只动 transform，同场景切换理由：否则模糊要等动画结束才出现） ----------
+   遮罩底色与淡入放在独立 ::before：外层容器自身做 opacity 动画会成为包裹玻璃面板的
+   临时 backdrop root，打开中途面板 backdrop-filter 取不到背景。三个容器均为带 z-index
+   的定位层叠上下文，::before 用 z-index:-1 落在面板之下、壁纸之上，且不拦截点击。 */
+#drawer::before, #settings::before, #search-pop::before {
+  content: ''; position: absolute; inset: 0; z-index: -1;
+  background: rgba(5, 5, 12, .35); pointer-events: none;
+  animation: overlay-in .22s var(--ease-out);
+}
 @keyframes overlay-in { from { opacity: 0; } }
 #drawer-panel { animation: dialog-up .34s var(--ease-spring); }
 #settings-panel { animation: dialog-pop .34s var(--ease-spring); }
@@ -1390,6 +1426,7 @@ body.organizing .ext-app:hover { transform: none; }
 @keyframes dialog-up { from { transform: translateY(20px) scale(.97); } to { transform: none; } }
 @keyframes dialog-pop { from { transform: scale(.95); } to { transform: none; } }
 #control-pop:not([hidden]) { animation: pop-top .3s var(--ease-spring); transform-origin: top right; }
+#control-pop.is-closing { animation: none !important; pointer-events: none; }
 /* 控制中心分组承托：把磁贴 / 滑杆 / 底部按钮垫在奶白纸面上，文字不依赖高斯模糊 */
 .cc-grid, .cc-slider { position: relative; }
 .cc-grid::before, .cc-slider::before {
@@ -1405,11 +1442,9 @@ body.organizing .ext-app:hover { transform: none; }
 #toast { transition: opacity .2s var(--ease-out), transform .28s var(--ease-spring); }
 
 /* ---------- 焦点/悬停统一弹簧曲线 ---------- */
-.mini-btn, .ext-app, .set-btn, .drawer-app, .cc-tile, .dock-item, .scene-dot, .status-btn, .ob-btn {
-  transition-timing-function: var(--ease-spring);
-}
-.mini-btn, .ext-app { transition-duration: .22s; }
-.dock-item { transition-duration: .26s; }
+.mini-btn, .ext-app { transition-timing-function: var(--ease-spring); transition-duration: .22s; }
+/* 批次3：dock 位移/缩放走物理阻尼曲线，box-shadow 单独走短 ease-out，避免阴影被过冲曲线插值；须在统一覆盖块之后声明 */
+.dock-item { transition: transform .34s var(--ease-spring-phys), box-shadow .18s var(--ease-out); }
 .home-wide, .home-square { transition-timing-function: var(--ease-spring); }
 /* 页面指示器发光按需求再降一档：色相不变，只给光晕色加不透明度（70%），
    使实测"光晕增量"落在 -20% 附近；内层 65% 混合比例不动，否则会改颜色。
@@ -1420,8 +1455,38 @@ body.organizing .ext-app:hover { transform: none; }
 .tile { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 2px 6px rgba(0, 0, 0, .16); }
 .tile.has-ico { box-shadow: none; }
 
-/* 首页卡片均无底部暗角/渐变：保持清透玻璃 */
-.home-square::after, .home-wide::after { content: none !important; }
+/* 首页卡片边缘（Apple 式）：去整圈均匀描边，改 1px 渐变边（上亮下弱 + 左上聚光）+ 外圈 1px 暗线定界；
+   白基靠“顶部白高光 + 外圈暗线”，曜黑基靠“顶部白高光 + 底部弱白 + 外圈暗线”；再加接触影与内倒角增强厚度 */
+#hero, .home-wide, .home-square, .dock-group, .status-btn, .avatar, #ext-clock, #organize-bar, #ext-panel {
+  border: 0;
+  box-shadow: 0 1px 2px rgba(24, 26, 34, .16), 0 12px 32px rgba(24, 26, 34, .20), 0 0 0 1px rgba(20, 22, 28, .12), inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 8px 14px -10px rgba(255, 255, 255, .30), inset 0 -10px 16px -12px rgba(30, 30, 36, .14), inset 0 -1px 0 rgba(30, 30, 36, .10);
+}
+/* 矩形玻璃面圆角统一走 --glass-radius（原生 border-radius），描边与内倒角由 ::after 渐变边与本体 inset 承载 */
+body.glass-dark #hero, body.glass-dark .home-wide, body.glass-dark .home-square, body.glass-dark .dock-group,
+body.glass-dark .status-btn, body.glass-dark .avatar, body.glass-dark #ext-clock, body.glass-dark #organize-bar, body.glass-dark #ext-panel {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .28), 0 3px 10px rgba(0, 0, 0, .22), 0 22px 52px rgba(0, 0, 0, .44), 0 0 0 1px rgba(0, 0, 0, .10), inset 0 1px 0 rgba(255, 255, 255, .34), inset 0 8px 14px -10px rgba(255, 255, 255, .22), inset 0 -12px 18px -12px rgba(0, 0, 0, .24), inset 0 -1px 0 rgba(255, 255, 255, .06);
+}
+.home-wide, .home-square, .dock-group, .status-btn, .avatar, #ext-clock, #ext-panel { position: relative; }
+#hero::after, .home-wide::after, .home-square::after, .dock-group::after,
+.status-btn::after, .avatar::after, #ext-clock::after, #organize-bar::after, #ext-panel::after,
+body.glass-dark .home-music .mc-play[data-mode="open"]::after {
+  content: '' !important; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  border-radius: inherit; padding: 1px;
+  background:
+    radial-gradient(65% 90% at 14% 0%, rgba(255, 255, 255, .30) 0%, rgba(255, 255, 255, 0) 60%) border-box,
+    linear-gradient(180deg, rgba(255, 255, 255, .50) 0%, rgba(255, 255, 255, .22) 38%, rgba(255, 255, 255, .10) 76%, rgba(255, 255, 255, .06) 100%) border-box;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+body.glass-dark #hero::after, body.glass-dark .home-wide::after, body.glass-dark .home-square::after, body.glass-dark .dock-group::after,
+body.glass-dark .status-btn::after, body.glass-dark .avatar::after, body.glass-dark #ext-clock::after, body.glass-dark #organize-bar::after, body.glass-dark #ext-panel::after,
+body.glass-dark .home-music .mc-play[data-mode="open"]::after {
+  background:
+    radial-gradient(65% 90% at 14% 0%, rgba(255, 255, 255, .28) 0%, rgba(255, 255, 255, 0) 60%) border-box,
+    linear-gradient(180deg, rgba(255, 255, 255, .28) 0%, rgba(255, 255, 255, .12) 38%, rgba(255, 255, 255, .06) 76%, rgba(255, 255, 255, .08) 100%) border-box;
+}
 
 
 
@@ -1459,7 +1524,8 @@ body.organizing .ext-app:hover { transform: none; }
   grid-column: 1 / -1; display: flex; align-items: center; gap: 12px;
   padding: 12px 14px; border-radius: 16px; border: 1px solid transparent;
   background: var(--panel-fill); color: var(--ink);
-  cursor: pointer; text-align: left; outline: none; transition: all .18s;
+  cursor: pointer; text-align: left; outline: none;
+  transition: background-color .18s var(--ease-out), border-color .18s var(--ease-out), color .18s var(--ease-out);
 }
 #drawer-grid.music-picker .drawer-auto:hover,
 #drawer-grid.music-picker .drawer-auto:focus-visible { background: var(--panel-fill-hover); border-color: var(--ink-line); }
@@ -1493,15 +1559,42 @@ body.organizing .ext-app:hover { transform: none; }
   box-shadow: 0 1px 4px rgba(0, 0, 0, .3);
 }
 
+/* 首页玻璃卡物理受光：由 card-light.js 写入指针相对位置与强度，只改整卡亮度与边缘受光，不做偏心光斑 */
+.home-wide, .home-square {
+  --light-x: 50%; --light-y: 50%; --light-a: 0; --light-rim: 0;
+  isolation: isolate;
+}
+.home-wide.has-light, .home-square.has-light {
+  background-image: linear-gradient(rgba(255, 246, 232, var(--light-a)), rgba(255, 246, 232, var(--light-a)));
+}
+/* 面向光源的玻璃描边受光（仅 1px 边缘，使用 content-box 镂空蒙版避免覆盖卡面） */
+.home-wide::before, .home-square::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; padding: 1px;
+  border-radius: inherit; pointer-events: none; opacity: 0;
+  background: radial-gradient(circle 180px at var(--light-x) var(--light-y),
+    rgba(255, 246, 232, var(--light-rim)) 0,
+    rgba(255, 242, 220, .08) 45%,
+    transparent 72%) border-box;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+.home-wide.has-light::before, .home-square.has-light::before { opacity: 1; }
+
+/* 开启追光光标时隐藏系统鼠标指针（关闭后恢复） */
+body:not(.no-glow), body:not(.no-glow) * { cursor: none !important; }
+
 /* ---------- 减弱动态偏好 ---------- */
 @media (prefers-reduced-motion: reduce) {
   .scene.active, .scene.active[data-scene="home"] #home-row > *,
-  #drawer:not([hidden]), #settings:not([hidden]),
-  #search-pop:not([hidden]), #search-panel,
+  #drawer::before, #settings::before,
+  #search-pop::before, #search-panel,
   #drawer-panel, #settings-panel, #control-pop:not([hidden]),
   #ctx-menu, #ctx-submenu, #mini-prompt:not([hidden]),
   #wallpaper > img, #wallpaper > video, #wallpaper > svg,
   .mc-art, .mc-meta, .mc-lyric-line, .mc-cover, .mc-neutral, .mc-record, .mc-btn { animation: none !important; transition: none !important; }
+  #cursor-glow { transition: none !important; }
   .mc-bar i { transition: none !important; }
   .mc-progress.is-indeterminate .mc-bar i { animation: none !important; left: 0; width: 30%; }
 }

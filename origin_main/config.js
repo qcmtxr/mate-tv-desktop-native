@@ -12,7 +12,7 @@ const MAX_PATH_LEN = 1024, MAX_NAME_LEN = 256, MAX_PAGES = 24, MAX_PAGE_APPS = 6
 const SETTING_BOOL = new Set(['fullscreen', 'glass', 'glow', 'autostart', 'lyrics', 'showTimeWeather', 'darkGlass']);
 const SETTING_INT = new Set(['lastPage']);
 const SETTING_LIST = new Set(['removedCards', 'dockApps', 'folderApps', 'videoApps', 'musicApps']);
-const SETTING_DEFAULTS = { glass: false, glow: true, fullscreen: true, lyrics: true, showTimeWeather: true, darkGlass: false };
+const SETTING_DEFAULTS = { glass: true, glow: true, fullscreen: true, lyrics: true, showTimeWeather: true, darkGlass: true };
 
 const isStr = (v) => typeof v === 'string';
 const clampInt = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v)) ? Math.max(lo, Math.min(hi, Math.round(v))) : null;
@@ -114,8 +114,8 @@ function fullscreenOn(config) {
 // 设置面板/托盘读取的默认值视图；autostart 由调用方从系统登录项读取
 function currentSettings(config, autostart) {
   return {
-    glass: config.glass === true,
-    darkGlass: config.darkGlass === true, // 玻璃基材：false 奶白 / true 曜黑
+    glass: config.glass !== false,     // 默认开毛玻璃；仅用户显式关闭(false)才关
+    darkGlass: config.darkGlass !== false, // 玻璃基材默认深墨折射玻璃(E)；显式 false 回落奶白
     glow: config.glow !== false,
     autostart: !!autostart,
     fullscreen: fullscreenOn(config),

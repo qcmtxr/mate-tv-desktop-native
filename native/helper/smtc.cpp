@@ -10,6 +10,7 @@
 static bool dbg() { static int v = -1; if (v < 0) v = getenv("MATETV_DEBUG_MEDIA") ? 1 : 0; return v == 1; }
 #define DBG(...) do { if (dbg()) { fprintf(stderr, __VA_ARGS__); fflush(stderr); } } while (0)
 #include <deque>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -42,6 +43,10 @@ std::map<std::string, std::string> g_thumbCache;
 std::map<std::string, int> g_thumbTries;
 std::map<std::string, uint64_t> g_thumbRetryAt;  // 封面读取失败后的冷却截止（steady_clock ms）：防止每 500ms 重试挂起流
 std::deque<std::string> g_thumbOrder;
+// 未确认的封面候选：新曲目首次读到的封面先挂在这里，连续两轮轮询读到同一张才提交缓存。
+// 播放器切歌瞬间会先更新歌名、约 80~100ms 后才换封面流；窗口内采样得到「新歌名 + 上一首封面」，
+// 直接按新歌名缓存会让整首歌一直顶着上一首封面（用户报告的封面错位 n+1）。
+std::map<std::string, std::string> g_thumbPending;
 
 uint64_t steadyMs() {
   return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -50,6 +55,8 @@ uint64_t steadyMs() {
 // 最近一次成功读取的曲目元数据：异步属性获取超时/失败时沿用，避免把正在播放的曲目
 // 瞬间刷成"正在播放"+空封面；会话完全结束（无会话）时清空，防止跨会话串台。
 std::string g_lastTitle, g_lastArtist, g_lastAlbum, g_lastThumb;
+// 当前已发布状态对应的曲目 key（title|artist|album）；用于区分"同一首"与"新切到的曲目"。
+std::string g_lastKey;
 
 uint64_t thumbHash(const std::string& s) {
   uint64_t h = 14695981039346656037ULL;
@@ -71,6 +78,13 @@ struct State {
   int64_t pos = 0;
   int64_t dur = 0;
 };
+
+// fillState 的三种结果：无会话 / 已发布新状态 / 新曲目封面尚未确认（沿用上次已发布状态）。
+enum class FillOutcome { None, Updated, Withheld };
+// resolveThumb 的结果：Ready=可直接使用；Pending=已挂起待下一轮确认；Failed=失败冷却中/无封面。
+enum class ThumbResult { Ready, Pending, Failed };
+// 最近一次已对外发布的完整状态：封面待确认期间原样沿用，界面上不会出现"新歌名+旧封面"的同帧混合。
+State g_pub;
 
 std::string takeH(void* h) {
   if (!h) return std::string();
@@ -261,15 +275,7 @@ std::string readThumbStream(void* streamRaw) {
   return std::string();
 }
 
-std::string resolveThumb(IMediaPropsLike* p, const std::string& title, const std::string& artist, const std::string& album) {
-  std::string key = title + "|" + artist + "|" + album;
-  auto it = g_thumbCache.find(key);
-  if (it != g_thumbCache.end()) return it->second;
-  // 失败负缓存冷却：此前失败结果前 6 次完全不缓存，每 500ms 轮询都会重新 OpenReadAsync + LoadAsync，
-  // 一旦播放器流挂起就会反复阻塞 mediaLoop（播放控制命令也在同一线程消费），导致点暂停/切歌长时间无响应。
-  uint64_t now = steadyMs();
-  auto rit = g_thumbRetryAt.find(key);
-  if (rit != g_thumbRetryAt.end() && now < rit->second) return std::string();
+std::string readThumbFromProps(IMediaPropsLike* p) {
   std::string data;
   void* refRaw = nullptr;
   HRESULT hrt = p->get_Thumbnail(&refRaw);
@@ -294,38 +300,81 @@ std::string resolveThumb(IMediaPropsLike* p, const std::string& title, const std
       }
     }
   }
-  if (!data.empty()) {
-    g_thumbRetryAt.erase(key);
-    g_thumbTries[key] = 0;
-    g_thumbCache[key] = data;
-    g_thumbOrder.push_back(key);
-    while (g_thumbOrder.size() > 12) {
-      const std::string& old = g_thumbOrder.front();
-      g_thumbCache.erase(old);
-      g_thumbTries.erase(old);
-      g_thumbOrder.pop_front();
-    }
-  } else {
-    g_thumbRetryAt[key] = steadyMs() + 30000;  // 30s 内不重复拉取，到期允许自愈重试一次
-    if (g_thumbRetryAt.size() > 128) {
-      uint64_t tNow = steadyMs();
-      for (auto it = g_thumbRetryAt.begin(); it != g_thumbRetryAt.end();) {
-        if (it->second <= tNow) it = g_thumbRetryAt.erase(it); else ++it;
-      }
-      if (g_thumbRetryAt.size() > 128) g_thumbRetryAt.clear();
-    }
-  }
   return data;
 }
 
-bool fillState(ISessionLike* s, State& st) {
+// 封面解析：命中缓存直接返回；新封面必须先挂起，连续两轮轮询读到同一张才提交缓存并返回。
+// 失败负缓存冷却沿用旧逻辑：失败结果前 6 次完全不缓存，每 500ms 轮询都会重新 OpenReadAsync +
+// LoadAsync，一旦播放器流挂起就会反复阻塞 mediaLoop（播放控制命令也在同一线程消费）。
+ThumbResult resolveThumb(IMediaPropsLike* p, const std::string& key, std::string& out) {
+  out.clear();
+  auto it = g_thumbCache.find(key);
+  if (it != g_thumbCache.end()) { out = it->second; return ThumbResult::Ready; }
+  uint64_t now = steadyMs();
+  auto rit = g_thumbRetryAt.find(key);
+  if (rit != g_thumbRetryAt.end() && now < rit->second) return ThumbResult::Failed;
+  std::string data = readThumbFromProps(p);
+  if (data.empty()) {
+    g_thumbRetryAt[key] = steadyMs() + 30000;  // 30s 内不重复拉取，到期允许自愈重试一次
+    if (g_thumbRetryAt.size() > 128) {
+      uint64_t tNow = steadyMs();
+      for (auto it2 = g_thumbRetryAt.begin(); it2 != g_thumbRetryAt.end();) {
+        if (it2->second <= tNow) it2 = g_thumbRetryAt.erase(it2); else ++it2;
+      }
+      if (g_thumbRetryAt.size() > 128) g_thumbRetryAt.clear();
+    }
+    return ThumbResult::Failed;
+  }
+  auto pit = g_thumbPending.find(key);
+  if (pit == g_thumbPending.end() || pit->second != data) {
+    // 首次见到 / 与上一轮不一致：挂起待确认，不写缓存也不外推
+    g_thumbPending[key] = data;
+    if (g_thumbPending.size() > 8) {
+      for (auto it2 = g_thumbPending.begin(); it2 != g_thumbPending.end();)
+        it2 = (it2->first == key) ? std::next(it2) : g_thumbPending.erase(it2);
+    }
+    return ThumbResult::Pending;
+  }
+  // 连续两轮一致：确认这张封面属于该曲目，提交缓存
+  g_thumbPending.erase(pit);
+  g_thumbRetryAt.erase(key);
+  g_thumbTries[key] = 0;
+  g_thumbCache[key] = data;
+  g_thumbOrder.push_back(key);
+  while (g_thumbOrder.size() > 12) {
+    const std::string& old = g_thumbOrder.front();
+    g_thumbCache.erase(old);
+    g_thumbTries.erase(old);
+    g_thumbOrder.pop_front();
+  }
+  out = data;
+  return ThumbResult::Ready;
+}
+
+bool readProps(ISessionLike* s, std::string& title, std::string& artist, std::string& album, IMediaPropsLike** outP) {
+  *outP = nullptr;
+  void* op = nullptr;
+  if (FAILED(s->TryGetMediaPropertiesAsync(&op)) || !op) return false;
+  IMediaPropsLike* p = (IMediaPropsLike*)awaitAsync(op, 1500);
+  if (!p) return false;
+  void* hTitle = nullptr;
+  void* hArtist = nullptr;
+  void* hAlbum = nullptr;
+  if (SUCCEEDED(p->get_Title(&hTitle))) title = takeH(hTitle);
+  if (SUCCEEDED(p->get_Artist(&hArtist))) artist = takeH(hArtist);
+  if (SUCCEEDED(p->get_AlbumTitle(&hAlbum))) album = takeH(hAlbum);
+  *outP = p;
+  return true;
+}
+
+FillOutcome fillState(ISessionLike* s, State& st) {
   IPlaybackInfoLike* pi = nullptr;
-  if (FAILED(s->GetPlaybackInfo((void**)&pi)) || !pi) return false;
+  if (FAILED(s->GetPlaybackInfo((void**)&pi)) || !pi) return FillOutcome::None;
   int status = 0;
   pi->get_PlaybackStatus(&status);
   const std::string name = mediaStatusName(status);
   // 只有"已关闭"才算没有会话；Playing/Paused/Stopped/Changing 都是有效会话。
-  if (name == "none") { rel(pi); return false; }
+  if (name == "none") { rel(pi); return FillOutcome::None; }
   st.status = (name == "unknown") ? "stopped" : name;
   IPlaybackControlsLike* c = nullptr;
   if (SUCCEEDED(pi->get_Controls((void**)&c)) && c) {
@@ -342,19 +391,36 @@ bool fillState(ISessionLike* s, State& st) {
   void* appH = nullptr;
   if (SUCCEEDED(s->get_SourceAppUserModelId(&appH))) st.app = takeH(appH);
 
-  void* op = nullptr;
-  if (SUCCEEDED(s->TryGetMediaPropertiesAsync(&op)) && op) {
-    IMediaPropsLike* p = (IMediaPropsLike*)awaitAsync(op, 1500);
-    if (p) {
-      void* hTitle = nullptr;
-      void* hArtist = nullptr;
-      void* hAlbum = nullptr;
-      if (SUCCEEDED(p->get_Title(&hTitle))) g_lastTitle = takeH(hTitle);
-      if (SUCCEEDED(p->get_Artist(&hArtist))) g_lastArtist = takeH(hArtist);
-      if (SUCCEEDED(p->get_AlbumTitle(&hAlbum))) g_lastAlbum = takeH(hAlbum);
-      g_lastThumb = resolveThumb(p, g_lastTitle, g_lastArtist, g_lastAlbum);
-      p->Release();
+  std::string t, a, al;
+  IMediaPropsLike* p = nullptr;
+  if (readProps(s, t, a, al, &p) && p) {
+    std::string key = t + "|" + a + "|" + al;
+    if (key == g_lastKey) {
+      // 同一曲目：封面此前失败/为空时借这轮重试
+      if (g_lastThumb.empty()) {
+        std::string d;
+        if (resolveThumb(p, key, d) == ThumbResult::Ready) g_lastThumb = d;
+      }
+    } else {
+      // 切到新曲目：清掉其它曲目的未确认候选，避免跨曲目误确认
+      for (auto it = g_thumbPending.begin(); it != g_thumbPending.end();)
+        it = (it->first == key) ? std::next(it) : g_thumbPending.erase(it);
+      std::string d;
+      ThumbResult r = resolveThumb(p, key, d);
+      if (r == ThumbResult::Pending) {
+        // 新曲目封面尚未稳定：本帧不更新对外状态，保持上一首的完整快照（宁慢不错）
+        rel(p);
+        st = g_pub;
+        return FillOutcome::Withheld;
+      }
+      // 确认的缓存封面，或确实没有封面（Failed）：整组提交新曲目元数据 + 封面
+      g_lastTitle = t;
+      g_lastArtist = a;
+      g_lastAlbum = al;
+      g_lastKey = key;
+      g_lastThumb = (r == ThumbResult::Ready) ? d : std::string();
     }
+    rel(p);
   }
   // 属性异步获取超时/失败时沿用上次成功的元数据，不把空曲目推给界面
   st.title = g_lastTitle;
@@ -362,7 +428,7 @@ bool fillState(ISessionLike* s, State& st) {
   st.album = g_lastAlbum;
   st.thumb = g_lastThumb;
   st.has = true;
-  return true;
+  return FillOutcome::Updated;
 }
 
 void fillTimeline(ISessionLike* s, State& st) {
@@ -594,15 +660,25 @@ void mediaLoop() {
 
     if (!g_manager) g_manager = createManager();
     State st;
+    FillOutcome fo = FillOutcome::None;
     if (g_manager) {
       ISessionLike* s = pickSession();
       if (s) {
-        if (fillState(s, st)) fillTimeline(s, st);
+        fo = fillState(s, st);
+        if (fo == FillOutcome::Updated) fillTimeline(s, st);
         rel(s);
       }
     }
+    if (fo == FillOutcome::Withheld) {
+      // 新曲目封面待确认：不推送状态（界面保持上一首的完整快照），缩短等待尽快确认
+      waitMs = 250;
+      continue;
+    }
+    if (fo == FillOutcome::Updated) g_pub = st;
     if (!st.has) {
       g_lastTitle.clear(); g_lastArtist.clear(); g_lastAlbum.clear(); g_lastThumb.clear();
+      g_lastKey.clear();
+      g_pub = State();
     }
 
     int64_t now = (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
