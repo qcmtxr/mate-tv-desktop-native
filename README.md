@@ -17,8 +17,12 @@ Windows 桌面音乐与信息展示应用：C++20 / Win32 / WebView2 宿主 + Qu
 # 仅同步 UI 静态资源到 bin/renderer（纯前端改动）
 Copy-Item renderer\js\app.js bin\renderer\js\app.js -Force
 
-# 完整构建（C++20 + MinGW GCC14，默认编译器路径见 scripts/build.py）
+# 完整构建（C++20 + MinGW GCC14，默认编译器路径见 scripts/build.py）；
+# 顺序：prepare_js.py 写 build/manifest-js.json → build.py 写 build/manifest-bin.json
 py -3.11 -B scripts/build.py
+
+# 打包绿色版 zip（打包前强制跑 scripts/check.py，源码/bin 未同步或指纹不符会直接中止）
+py -3.11 -B scripts/package.py
 
 # 评测（必须使用带 Pillow 的 Python 3.11；默认 python 3.13 没有 Pillow）
 py -3.11 -B evals/verify.py
@@ -26,7 +30,7 @@ py -3.11 -B evals/verify.py
 # PowerShell 包装入口（内部固定使用 py -3.11 -B，UTF-8 读取输出）
 powershell -NoProfile -ExecutionPolicy Bypass -File run.ps1
 
-# 零依赖自检：JS/Python 语法、HTML 重复 id、BOM、renderer 同步、evals 是否被改
+# 零依赖自检：JS/Python 语法、HTML 重复 id、BOM、renderer 同步、构建指纹（宿主模块/C++/exe）、evals 是否被改
 py -3.11 -B scripts/check.py
 ```
 

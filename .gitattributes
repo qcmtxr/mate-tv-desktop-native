@@ -1,6 +1,9 @@
 # 统一按 LF 存储，避免 Windows 上 CRLF 转换污染 diff
 * text=auto eol=lf
 
+# 批处理必须 CRLF（cmd.exe 解析）
+*.bat text eol=crlf
+
 # 二进制资源不做换行转换
 *.ttf binary
 *.ico binary

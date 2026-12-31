@@ -286,7 +286,7 @@ safeHandle('set-pages', (_e, pages) => {
 safeHandle('edit-action', () => {}); // bridge.js 本地处理
 
 // ---------- 应用扫描与图标 ----------
-const apps = createApps({ app, getWindow: () => win, getSmoke: () => null, safeHandle, iconScheme: ICON_SCHEME });
+const apps = createApps({ app, getWindow: () => win, getSmoke: () => null, safeHandle, iconScheme: ICON_SCHEME, flushPending: () => { configStore.flushIfDue(); } });
 
 safeHandle('launch-app', async (_e, appPath, name) => {
   if (!isStr(appPath) || !appPath) return false;
@@ -544,7 +544,7 @@ globalThis.__startHostApp = () => {
   lap('probe_done');
   installPresetWallpapers();
   lap('presets_done');
-  if (process.env.SMOKE_TEST && process.env.SMOKE_KEEP_GLASS !== '1') config.glass = false;
+  if (process.env.SMOKE_TEST && process.env.SMOKE_KEEP_GLASS !== '1') { config.glass = false; config.darkGlass = false; }
   if (process.env.SMOKE_TEST) config.fullscreen = false;
   if (fullscreenOn()) setTaskbarAutoHide(true);
   lap('taskbar_done');

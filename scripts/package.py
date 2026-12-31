@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 
@@ -44,12 +45,25 @@ def collect_bin_files():
     return files
 
 
+def preflight():
+    """打包前强制跑 check.py：源码/bin 同步、构建指纹、语法、evals 未被改动，任一失败即中止。"""
+    r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "check.py")],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        print("[package] 打包前自检失败，已中止（先修好再打包）：")
+        print((r.stdout or "") + (r.stderr or ""))
+        return False
+    return True
+
+
 def main():
     version = read_version()
     for required in ("MateTV.exe", os.path.join("scripts", "matetv-helper.exe")):
         if not os.path.isfile(os.path.join(BIN, required)):
             print("[package] 缺少 %s，请先运行 python scripts/build.py" % required)
             return 1
+    if not preflight():
+        return 1
 
     os.makedirs(DIST, exist_ok=True)
     zip_name = "MateTV-%s-win64.zip" % version

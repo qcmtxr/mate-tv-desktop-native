@@ -493,16 +493,17 @@ body.wall-light .home-music:not(.is-active) .mc-play[data-mode="open"] {
 .scene-dot:hover { background: rgba(255, 255, 255, .8); }
 .scene-dot.active { width: 13px; background: #fff; box-shadow: 0 0 8px rgba(255, 255, 255, .42); }
 .scene-dot:focus-visible { outline: none; background: rgba(255, 255, 255, .8); }
-/* 「+」与页码圆点同属极简指示条：默认隐藏，悬停/聚焦指示条时才出现，不破坏静止态的圆点节奏 */
+/* 「+」与页码圆点同属极简指示条：静止态常驻低对比可见（触屏/遥控器无 hover，不能只靠悬停发现），
+   悬停/聚焦指示条或自身时提到全亮 + 淡底 */
 #scene-add {
   position: absolute; left: 100%; top: 50%; z-index: 1; width: 24px; height: 24px; margin-left: 6px;
-  transform: translateY(-50%); border-radius: 50%; opacity: 0; pointer-events: none;
-  cursor: pointer; color: rgba(255, 255, 255, .62);
+  transform: translateY(-50%); border-radius: 50%; opacity: .58; pointer-events: auto;
+  cursor: pointer; color: rgba(255, 255, 255, .78);
   display: flex; align-items: center; justify-content: center;
   background: transparent; border: 0; box-shadow: none;
   transition: opacity .18s, background-color .18s, color .18s, transform .18s;
 }
-#scene-pill:hover #scene-add, #scene-pill:focus-within #scene-add { opacity: 1; pointer-events: auto; }
+#scene-pill:hover #scene-add, #scene-pill:focus-within #scene-add { opacity: 1; }
 #scene-add svg { display: none; }
 #scene-add::before {
   content: ''; width: 12px; height: 12px; border: 1px solid currentColor; border-radius: 50%;

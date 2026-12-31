@@ -1,3 +1,3 @@
-@echo off
-cd /d "%~dp0bin"
-start "" "%~dp0bin\MateTV.exe"
+@echo off
+cd /d "%~dp0bin"
+start "" "%~dp0bin\MateTV.exe"

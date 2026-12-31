@@ -5,6 +5,8 @@ Output layout (staged into bin/js):
   bin/js/modules/...        宿主端业务模块（来自 origin_main/，必要处做原生化改写）
   bin/js/nodecompat/...     Node 兼容层（由 build.py 从 src/script_runtime/node_compat 拷贝）
 """
+import hashlib
+import json
 import os
 import shutil
 
@@ -164,5 +166,37 @@ open(os.path.join(DST, "apps.js"), "w", encoding="utf-8", newline="\n").write(ap
 # 宿主层自带模块（覆盖 origin_main 版本）：原生助手适配层 + Win32 适配层
 for name in ("helper.js", "win32.js"):
     shutil.copyfile(os.path.join(OVERRIDES, name), os.path.join(DST, name))
+
+# 宿主端模块清单：prepare_js 对部分模块做过改写，不能直接把 origin_main 与 bin 逐字节比对；
+# 记录「源文件指纹 + 产物指纹」，check.py 据此判断 bin/js/modules 是否落后于源码或产物被改动。
+def _sha256(path):
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+_manifest = {"outputs": {}}
+_SRC_MODULES = ("config.js", "t2s.js", "system.js", "media.js", "lyrics.js", "update.js")
+for _name in _SRC_MODULES:
+    _src = os.path.join(SRC, _name)
+    _manifest["outputs"][_name] = {
+        "src": "origin_main/" + _name,
+        "src_sha256": _sha256(_src),
+        "out_sha256": _sha256(os.path.join(DST, _name)),
+    }
+_manifest["outputs"]["apps.js"] = {
+    "src": "origin_main/apps.js",
+    "src_sha256": _sha256(os.path.join(SRC, "apps.js")),
+    "out_sha256": _sha256(os.path.join(DST, "apps.js")),
+}
+for _name in ("helper.js", "win32.js"):
+    _src = os.path.join(OVERRIDES, _name)
+    _manifest["outputs"][_name] = {
+        "src": "src/script_runtime/host_app/modules/" + _name,
+        "src_sha256": _sha256(_src),
+        "out_sha256": _sha256(os.path.join(DST, _name)),
+    }
+_BUILD = os.path.join(ROOT, "build")
+os.makedirs(_BUILD, exist_ok=True)
+with open(os.path.join(_BUILD, "manifest-js.json"), "w", encoding="utf-8") as _f:
+    json.dump(_manifest, _f, ensure_ascii=False, indent=2, sort_keys=True)
 
 print("[prepare_js] modules written to", DST)

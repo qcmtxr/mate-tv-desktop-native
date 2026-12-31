@@ -2,6 +2,7 @@
 """Zero-dependency project checks: JS/Python syntax, renderer sync, HTML ids, BOM, evals untouched."""
 import ast
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -65,6 +66,45 @@ for src, dst in (
     a, b = ROOT / src, ROOT / dst
     if not b.exists() or digest(a) != digest(b):
         errors.append(f"out of sync: {dst}")
+
+# 5.1 构建指纹：宿主模块（origin_main → bin/js/modules 有改写，用清单比对）与 C++ 二进制
+def _sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+mj = ROOT / "build" / "manifest-js.json"
+if not mj.exists():
+    errors.append("missing build/manifest-js.json（请运行 scripts/build.py）")
+else:
+    man = json.loads(mj.read_text(encoding="utf-8"))
+    for out_name, ent in sorted(man.get("outputs", {}).items()):
+        src = ROOT / ent["src"]
+        out = ROOT / "bin" / "js" / "modules" / out_name
+        if not src.exists():
+            errors.append(f"js manifest src missing: {ent['src']}")
+        elif _sha(src) != ent.get("src_sha256"):
+            errors.append(f"js module stale: {ent['src']} changed since last build")
+        if not out.exists():
+            errors.append(f"missing staged module: bin/js/modules/{out_name}")
+        elif _sha(out) != ent.get("out_sha256"):
+            errors.append(f"staged module out of date: bin/js/modules/{out_name}")
+
+mb = ROOT / "build" / "manifest-bin.json"
+if not mb.exists():
+    errors.append("missing build/manifest-bin.json（请运行 scripts/build.py）")
+else:
+    man = json.loads(mb.read_text(encoding="utf-8"))
+    for rel, want in sorted(man.get("sources", {}).items()):
+        src = ROOT / rel
+        if not src.exists():
+            errors.append(f"binary source missing: {rel}")
+        elif _sha(src) != want:
+            errors.append(f"binary stale: {rel} changed since last build")
+    for rel, want in sorted(man.get("outputs", {}).items()):
+        f = ROOT / rel
+        if not f.exists():
+            errors.append(f"missing binary: {rel}")
+        elif _sha(f) != want:
+            errors.append(f"binary modified since build: {rel}")
 
 # 6. evals/ must stay untouched
 if (ROOT / ".git").exists():

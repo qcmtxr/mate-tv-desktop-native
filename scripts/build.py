@@ -163,7 +163,52 @@ for asset in ("renderer", "assets"):
     shutil.copytree(os.path.join(ROOT, asset), dst_dir)
 
 # Convenience launcher at repo root
-with open(os.path.join(ROOT, "启动原生版.bat"), "w", encoding="gbk") as f:
-    f.write('@echo off\r\ncd /d "%~dp0bin"\r\nstart "" "%~dp0bin\\MateTV.exe"\r\n')
+# 文本模式 + 显式 CRLF 翻译：原先把 "\r\n" 交给文本模式会再翻译一次，写出 "\r\r\n"
+with open(os.path.join(ROOT, "启动原生版.bat"), "w", encoding="gbk", newline="\r\n") as f:
+    f.write('@echo off\ncd /d "%~dp0bin"\nstart "" "%~dp0bin\\MateTV.exe"\n')
+
+# 构建指纹：C++ / 原生助手 / QuickJS 源码 + 两个可执行文件的 sha256，check.py 用来判断
+# bin/ 里的二进制是否落后于源码，package.py 打包前强制校验（build/ 不入库也不进发布包）。
+import hashlib, json
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _bin_manifest():
+    sources = {}
+    scan_roots = [
+        ("src", (".cpp", ".h")),
+        ("native", (".cpp", ".h")),
+        ("third_party/quickjs", (".c", ".h")),
+    ]
+    for base, exts in scan_roots:
+        for dp, dn, fn in os.walk(os.path.join(ROOT, base)):
+            dn[:] = sorted(d for d in dn if d != "__pycache__")
+            for f in sorted(fn):
+                if f.lower().endswith(exts):
+                    full = os.path.join(dp, f)
+                    sources[os.path.relpath(full, ROOT).replace("\\", "/")] = _sha256_file(full)
+    dll = os.path.join(ROOT, "third_party", "webview2", "bin", "WebView2Loader.dll")
+    if os.path.isfile(dll):
+        sources["third_party/webview2/bin/WebView2Loader.dll"] = _sha256_file(dll)
+    return {
+        "sources": sources,
+        "outputs": {
+            "bin/MateTV.exe": _sha256_file(exe_path),
+            "bin/scripts/matetv-helper.exe": _sha256_file(os.path.join(BIN, "scripts", "matetv-helper.exe")),
+            "bin/WebView2Loader.dll": _sha256_file(os.path.join(BIN, "WebView2Loader.dll")),
+        },
+    }
+
+
+_manifest_path = os.path.join(BUILD, "manifest-bin.json")
+with open(_manifest_path, "w", encoding="utf-8") as _f:
+    json.dump(_bin_manifest(), _f, ensure_ascii=False, indent=2, sort_keys=True)
 
 print("[build] SUCCESS ->", exe_path)

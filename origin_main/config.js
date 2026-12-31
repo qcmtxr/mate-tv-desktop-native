@@ -193,6 +193,7 @@ function createConfig(app, env = process.env) {
   // 后写的一定不旧于先写，不存在"旧快照覆盖新快照"。
   const tmpPath = configPath + '.tmp';
   let saveTimer = null;
+  let pendingSince = 0; // 当前合批任务的起始时刻，flushIfDue 据此保证不早于防抖窗口落盘
   // dirty = 内存里有尚未确认落盘的变更。不能只看 saveTimer 判断有没有待写数据：
   // saveNow 会先 clearTimeout 再同步写，若这次写失败，定时器已经没了，但内存里其他变更
   // （例如刚翻过的 lastPage）还在，必须靠 dirty 记住，交给下一次写入或退出前的 flush。
@@ -231,7 +232,17 @@ function createConfig(app, env = process.env) {
   function saveConfig() { // 高频项：合批；调用方可继续传 config 作占位实参，函数不再声明形参
     dirty = true;
     if (saveTimer) return;
+    pendingSince = Date.now();
     saveTimer = setTimeout(() => { saveTimer = null; writeAtomic('debounced'); }, SAVE_DEBOUNCE_MS);
+  }
+  // 长同步段（如冷缓存图标提取整批阻塞主线程 >500ms）里定时器无法触发：
+  // 由调用方在同步循环里周期性调用本函数补写。仍遵守 SAVE_DEBOUNCE_MS 窗口，
+  // 不会把防抖变成立即写（测试 neg 的防抖语义保持不变）；没有待写数据时零开销。
+  function flushIfDue() {
+    if (!dirty) return true;
+    if (saveTimer && Date.now() - pendingSince < SAVE_DEBOUNCE_MS) return true;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    return writeAtomic('flush');
   }
   // 关键项：立即同步落盘，返回是否真的写到了磁盘上。
   // 这次写会 clearTimeout 掉还在排队的合批任务；若它失败了，那个任务必须重新排队，
@@ -251,7 +262,7 @@ function createConfig(app, env = process.env) {
     return writeAtomic('flush');
   }
   return {
-    configPath, config, loadConfig, saveConfig, saveNow, writeConfigNow, flush,
+    configPath, config, loadConfig, saveConfig, saveNow, flushIfDue, writeConfigNow, flush,
     lastSave: () => lastSave,
   };
 }

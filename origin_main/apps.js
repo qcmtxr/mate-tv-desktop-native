@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const koffi = require('koffi');
 
-function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
+function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme, flushPending }) {
   // 扫描开始菜单快捷方式
   // 启动时主进程（图标提取）与渲染进程（应用列表）各要一次：结果缓存 5 分钟，避免重复遍历
   let appScan = { at: 0, list: null };
@@ -707,6 +707,9 @@ function createApps({ app, getWindow, getSmoke, safeHandle, iconScheme }) {
     const icons = {};
     let iconStep = 0;
     for (const a of apps) {
+      // 长同步段（冷缓存逐图标提取）期间 QuickJS 定时器无法触发：每处理一个图标前主动落盘待写配置，
+      // 避免防抖中的高频设置（翻页 lastPage 等）在提取阻塞窗口内被强杀/断电而丢失。
+      try { if (flushPending) flushPending(); } catch { /* 落盘钩子异常不阻断图标提取 */ }
       const f = path.join(outDir, idOf(a.path) + '.png');
       if (iconCacheOk(f)) { icons[a.path] = iconUrl(a.path); continue; }
       if (missing.has(a.path)) continue;

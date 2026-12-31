@@ -5,7 +5,11 @@
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
-$env:PYTHONUTF8 = "1"
+# stdout/stderr 固定为 UTF-8（PowerShell 按 UTF-8 读输出），但必须显式关闭 UTF-8 模式：
+# PYTHONUTF8=1 时 evals/verify.py 的 subprocess(text=True) 会按 UTF-8 解码 taskkill 的 GBK 输出，
+# 在读取线程抛出 UnicodeDecodeError。即使外部环境已设 PYTHONUTF8=1，这里也要盖成 0。
+$env:PYTHONUTF8 = "0"
+$env:PYTHONIOENCODING = "utf-8"
 
 # 单实例互斥体：跑之前先清掉残留实例，否则 verify 测到的是旧实例
 Get-Process -Name "MateTV", "matetv-helper" -ErrorAction SilentlyContinue |
