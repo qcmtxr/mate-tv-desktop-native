@@ -8,8 +8,8 @@
 // 边界：Host 层不直接调用 QuickJS，也不直接调用 WebView2 的页面 API；
 //       与运行时的交互仅限于"任务泵 / 定时器泵"两个回调。
 #include "../common/common.h"
-#include "../bridge/bridge_types.h"
-#include "host_services.h"
+#include "../common/bridge_types.h"
+#include "../common/host_services.h"
 #include "media_manager.h"
 #include "native_helper.h"
 #include "system_manager.h"

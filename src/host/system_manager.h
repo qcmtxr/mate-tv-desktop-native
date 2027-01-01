@@ -4,7 +4,7 @@
 //       图标与 PNG 编码、任务栏 AppBar 状态、HTTP(S) 访问。
 // 不含窗口/托盘/媒体：那些分别由 WindowManager / TrayManager / MediaManager 负责。
 #include "../common/common.h"
-#include "host_services.h"
+#include "../common/host_services.h"
 
 #include <atomic>
 #include <memory>

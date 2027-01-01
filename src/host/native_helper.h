@@ -4,7 +4,7 @@
 // 由 MediaManager（媒体通道）与 SystemManager（系统查询通道）共享同一个实例。
 // 生命周期：stop() 后不再重启；析构时自动停止并 join 工作线程。
 #include "../common/common.h"
-#include "host_services.h"
+#include "../common/host_services.h"
 
 #include <atomic>
 #include <functional>

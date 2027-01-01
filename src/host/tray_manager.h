@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "host_services.h"
+#include "../common/host_services.h"
 
 namespace mt {
 

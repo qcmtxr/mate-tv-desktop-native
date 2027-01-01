@@ -1,5 +1,5 @@
 #pragma once
-// Layer 2 — Host：原生能力契约（HostServices）。
+// Layer 2 — Host：原生能力契约（HostServices）。放在 common/：Host 实现、Bridge 消费，两侧都只向下依赖 common/。
 //
 // 这是 Host 层对外的唯一"公共 API"。Bridge 层只能通过本接口访问原生能力，
 // 禁止直接触碰窗口句柄、COM 对象或各 Manager 的内部状态，
@@ -9,7 +9,7 @@
 // 消费方：Bridge 层。
 //
 // 依赖方向：Host 实现本接口 → Bridge 依赖本接口（依赖倒置），二者之间不存在反向包含。
-#include "../common/common.h"
+#include "common.h"
 
 #include <functional>
 #include <string>

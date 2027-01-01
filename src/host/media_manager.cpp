@@ -1,6 +1,6 @@
 #include "media_manager.h"
 #include "native_helper.h"
-#include "../bridge/bridge_types.h"
+#include "../common/bridge_types.h"
 
 namespace mt {
 

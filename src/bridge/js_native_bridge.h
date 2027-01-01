@@ -8,8 +8,8 @@
 //          页面只能通过 Bridge 的 WebView→Native 通道使用 window.desktop 白名单方法。
 #include "../common/common.h"
 #include "../script_runtime/js_engine.h"
-#include "../host/host_services.h"
-#include "bridge_types.h"
+#include "../common/host_services.h"
+#include "../common/bridge_types.h"
 
 #include <string>
 #include <thread>

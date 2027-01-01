@@ -1,11 +1,11 @@
 #pragma once
-// Layer 3 — Bridge：跨层通信契约。
+// Layer 3 — Bridge：跨层通信契约。放在 common/：Host 与 Bridge 共用，两侧都只向下依赖 common/。
 //
 // HostEventSink：Host → Bridge 的唯一事件出口。
 //   Host 层不感知 QuickJS / WebView2，所有原生事件统一经此接口进入 Bridge 派发。
 //
 // WebChannel：Bridge 内部用于把消息投递到 Web 页面（Native → Web）。
-#include "../common/common.h"
+#include "common.h"
 
 #include <string>
 

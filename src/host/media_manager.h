@@ -3,8 +3,8 @@
 // 职责：启动/停止媒体助手通道、下发播放控制命令、把 SMTC 状态与进度事件转发给 Bridge。
 // 数据来源为共享的 NativeHelper（同一个 matetv-helper.exe 进程，与系统查询通道共用）。
 #include "../common/common.h"
-#include "../bridge/bridge_types.h"
-#include "host_services.h"
+#include "../common/bridge_types.h"
+#include "../common/host_services.h"
 
 #include <string>
 

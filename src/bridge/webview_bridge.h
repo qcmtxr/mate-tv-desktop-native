@@ -12,7 +12,7 @@
 #include "../common/common.h"
 #include "../common/com_ptr.h"
 #include "../script_runtime/js_engine.h"
-#include "bridge_types.h"
+#include "../common/bridge_types.h"
 
 #include <string>
 #include <vector>

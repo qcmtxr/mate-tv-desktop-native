@@ -9,8 +9,8 @@
 // Host 层只通过 HostEventSink 与 HostServices 两个契约与其交互，不直接调用任何一层。
 #include "../common/common.h"
 #include "../script_runtime/js_engine.h"
-#include "../host/host_services.h"
-#include "bridge_types.h"
+#include "../common/host_services.h"
+#include "../common/bridge_types.h"
 #include "js_native_bridge.h"
 #include "webview_bridge.h"
 
