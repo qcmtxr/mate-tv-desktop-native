@@ -123,18 +123,47 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
       }
     }
 
-    // 通用点击探针（仅测试用）：MATE_VERIFY_UI_CLICK="#btn-search" → 在本帧快照脚本里真实点击该元素，
-    // 打开的状态由 DOM 报告的 search 等字段读回。只接受 #id 形式（≤48 字符），同样只对 dom0 执行。
-    const std::string uiClick = envStr("MATE_VERIFY_UI_CLICK");
-    if (!uiClick.empty() && out_.find(L"dom0") != std::wstring::npos) {
-      bool ok = uiClick.size() <= 48 && uiClick[0] == '#';
-      for (char c : uiClick) if (!isalnum((static_cast<unsigned char>(c))) && c != '#' && c != '-' && c != '_') ok = false;
-      if (ok) {
-        probeJs += L"try { const el = document.querySelector(\"" + utf8ToWide(uiClick) +
-                   L"\"); if (el) el.click(); } catch (e) {}\n        ";
-        logLine("[verify] ui click scheduled: " + uiClick);
+    // 通用 UI 探针（仅测试用）：只对文件名含 dom0 的快照执行，选择器只接受 "#id" 或 "#id [attr]"（单个 ≤48 字符），
+    // 多个目标用 ';' 分隔、按书写顺序在同一段脚本里执行，执行后的状态由 DOM 报告的 search / ui 字段读回。
+    //   MATE_VERIFY_UI_CLICK="#set-organize;#ob-done"   -> 依次 el.click()（进入整理 → 完成）
+    //   MATE_VERIFY_UI_CTX="#home-row [data-tv-menu]"   -> 依次派发 contextmenu（右键菜单 / 长按菜单路径）
+    // 任一目标不合法则整个探针不执行（不猜意图，也不记 scheduled）。
+    const auto isNameChar = [](char c) {
+      const unsigned char u = static_cast<unsigned char>(c);
+      return std::isalnum(u) != 0 || c == '-' || c == '_';
+    };
+    const auto validSel = [&](const std::string& s) {
+      if (s.size() < 2 || s.size() > 48 || s[0] != '#') return false;
+      size_t i = 1;
+      while (i < s.size() && isNameChar(s[i])) ++i;
+      if (i == 1) return false;                                             // id 名不能为空
+      if (i == s.size()) return true;                                       // "#id"
+      if (s[i++] != ' ' || i >= s.size() || s[i++] != '[') return false;    // 之后只允许 " [attr]"
+      const size_t start = i;
+      while (i < s.size() && isNameChar(s[i])) ++i;
+      return i > start && i + 1 == s.size() && s[i] == ']';                 // 属性名非空且以 ']' 结尾
+    };
+    const auto injectUi = [&](const char* envName, const char* what, const std::wstring& act) {
+      const std::string spec = envStr(envName);
+      if (spec.empty() || out_.find(L"dom0") == std::wstring::npos) return;
+      std::vector<std::string> sels;
+      size_t pos = 0;
+      for (;;) {
+        const size_t semi = spec.find(';', pos);
+        sels.push_back(spec.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos));
+        if (semi == std::string::npos) break;
+        pos = semi + 1;
       }
-    }
+      for (const auto& s : sels) if (!validSel(s)) return;
+      for (const auto& s : sels) {
+        probeJs += L"try { const el = document.querySelector(\"" + utf8ToWide(s) + L"\"); if (el) { " + act +
+                   L" } } catch (e) {}\n        ";
+        logLine(std::string("[verify] ui ") + what + " scheduled: " + s);
+      }
+    };
+    injectUi("MATE_VERIFY_UI_CLICK", "click", L"el.click();");
+    injectUi("MATE_VERIFY_UI_CTX", "ctx",
+             L"el.dispatchEvent(new MouseEvent(\"contextmenu\", { bubbles: true, cancelable: true, clientX: 120, clientY: 600 }));");
 
     // 输入探针（仅测试用）：MATE_VERIFY_UI_TYPE="#search-input=windows" → 对该 #id 元素设 value 并派发 input 事件。
     // 只接受 "#id=文本"，文本 ≤ 32 字符且仅 ASCII 可打印（getenv 走 ANSI 代码页，非 ASCII 会乱）；同样只对 dom0 执行。
@@ -219,6 +248,20 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
               items: document.querySelectorAll('#search-pop .search-item').length,
               quick: document.querySelectorAll('#search-pop .search-quick').length,
               focus: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : ''
+            };
+          })(),
+          // 交互内核状态（MATE_VERIFY_UI_CLICK / UI_CTX 执行后读取）：整理模式 / 右键菜单（menuLabels = 菜单项文字，'|' 分隔）
+          ui: (function() {
+            const bar = document.getElementById('organize-bar');
+            const menu = document.getElementById('ctx-menu');
+            const title = menu ? menu.querySelector('.menu-title') : null;
+            return {
+              organizing: document.body.classList.contains('organizing'),
+              organizeBar: bar ? !bar.hidden : null,
+              menuOpen: !!menu,
+              menuItems: menu ? menu.querySelectorAll('.menu-item').length : 0,
+              menuTitle: title ? (title.textContent || '').trim() : '',
+              menuLabels: menu ? Array.from(menu.querySelectorAll('.menu-item .menu-label')).map((n) => n.textContent).join('|') : ''
             };
           })()
         });

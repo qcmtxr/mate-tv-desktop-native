@@ -33,7 +33,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File run.ps1
 # 零依赖自检：JS/Python 语法、HTML 重复 id、BOM、renderer 同步、构建指纹（宿主模块/C++/exe）、evals 是否被改
 py -3.11 -B scripts/check.py
 
-# 测试套件统一入口（12 个入口顺序执行，需先构建；--all 追加其余 recovery 用例 + GUI 交互）
+# 测试套件统一入口（13 个入口顺序执行，需先构建；--all 追加其余 recovery 用例 + GUI 交互）
 py -3.11 -B scripts/run_tests.py
 ```
 

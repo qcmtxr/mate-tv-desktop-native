@@ -7,7 +7,7 @@
     py -3.11 -B scripts/run_tests.py --all        # 追加 extra：其余 recovery 用例 + GUI 交互（会抢焦点）
 
 口径
-    顺序执行（各测试都会拉起 / 杀掉 MateTV.exe，不能并行）；判定只看退出码——12 个入口失败时均退出非零（ps1 显式 exit 1
+    顺序执行（各测试都会拉起 / 杀掉 MateTV.exe，不能并行）；判定只看退出码——13 个入口失败时均退出非零（ps1 显式 exit 1
     或 ErrorActionPreference=Stop；py 由 main() 返回码经 sys.exit 传出）。子进程输出按 bytes 捕获再 decode(errors="replace")，
     不用 text=True：taskkill 的 GBK 输出在 PYTHONUTF8=1 下会触发 UnicodeDecodeError（evals/verify.py kill_stray 的已知问题）。
     退出码：0 全过；1 有失败；2 只有跳过（缺前置）或没选中任何测试（--only 按名称选，--all 含 extra）。
@@ -29,6 +29,7 @@ TESTS = [
     ("chinese-path", "core", "chinese_path_test.ps1", 180), ("bridge-missing", "core", "bridge_missing_rebuild_test.ps1", 240),
     ("helper-crash-restart", "core", "crash_restart_test.ps1", 120), ("smtc-status", "core", "smtc_status_test.py", 60),
     ("wallpaper", "core", "wallpaper_test.py", 120), ("search", "core", "search_test.py", 120),
+    ("kernel", "core", "kernel_test.py", 240),
     ("host-unit", "unit", "host_test.py", 300),
     ("node-compat", "unit", "nc_test.py", 300), ("gui-interaction", "extra", "gui_interaction_test.ps1", 300),
 ] + [("recovery-" + c, "extra", "recovery_test.ps1 -Case " + c, 240) for c in "render browser-close repeat gpu normal settings settings-race".split()]
