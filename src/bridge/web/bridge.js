@@ -103,6 +103,8 @@
     setPages: (pages) => invoke('set-pages', pages),
     // 首屏阶段上报：skeleton（骨架可显示）/ interactive（核心交互可用）/ full（首屏完整）
     bootStage: (stage, detail) => invoke('boot-stage', stage, detail),
+    // 渲染层未捕获异常 / 未处理拒绝上报（js/errors.js）-> 宿主日志 [renderer] 行
+    rendererLog: (text) => invoke('renderer-log', text),
     editAction: (action) => localEditAction(action),
     getVersion: () => invoke('get-version'),
     checkUpdate: () => invoke('check-update'),

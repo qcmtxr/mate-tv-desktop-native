@@ -6,6 +6,8 @@
   <title>MateTV Desktop</title>
   <!-- 启动探针：解析最早期的时点，用于区分资源阻塞与脚本执行耗时（CSP 禁内联脚本，故用独立文件） -->
   <script src="js/probe.js"></script>
+  <!-- 渲染层错误上报：未捕获异常写入宿主日志，必须早于任何模块脚本 -->
+  <script src="js/errors.js"></script>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>

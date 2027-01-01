@@ -277,6 +277,12 @@ safeHandle('boot-stage', (_e, stage, detail) => {
   N.bootStage(name);
   return true;
 });
+// 渲染层错误上报（renderer/js/errors.js 的全局 error 监听）：渲染层没有自己的日志通道，
+// 没有这一行，app.js 顶层求值抛异常时外部只能看到"页面没起来"。只记文本，截断防刷屏。
+safeHandle('renderer-log', (_e, text) => {
+  console.error('[renderer] ' + (typeof text === 'string' ? text : String(text)).slice(0, 300));
+  return true;
+});
 safeHandle('set-pages', (_e, pages) => {
   const list = sanitizePages(pages);
   if (list === null) return;
