@@ -1016,7 +1016,7 @@ function miniIconButton(app, label, onMenu) {
   bindLongPress(b, (e) => { e.stopPropagation(); menu(e); });
   return b;
 }
-// ---------- 音乐卡歌词（0.1.7）已拆到 ./music.js（musicMod）----------
+// ---------- 首页布局（区域级增量渲染 / 文件夹卡 / buildHome）；音乐卡 + 歌词已拆到 ./music.js（musicMod）----------
 
 // 区域级增量渲染：已有 [data-path] 节点按路径复用，只创建新增项、移除消失项、调整顺序。
 // Dock 与首页在每次打开应用（使用记录变化）、图标就绪时都会刷新，整块 innerHTML='' 重建
