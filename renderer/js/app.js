@@ -10,6 +10,7 @@ import { createMusic } from './music.js';
 import { createSettings } from './settings.js';
 import { createControlCenter } from './control-center.js';
 import { createSearch } from './search.js';
+import { createMenu } from './menu.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -17,6 +18,9 @@ const icon = (n) => HMOS_ICONS[n] || '';
 const toast = createToast(() => $('#toast'));
 // 音乐卡 + 歌词模块（./music.js）：单例在此创建，先于任何回调执行；icons 以 getter 注入
 const musicMod = createMusic({ $, icon, icons: () => icons, currentMusicApp, launchApp });
+// TV 菜单子系统（./menu.js）：不注册监听、只提供机制；controlCenter/searchMod 是后段 const，经 getter 惰性注入
+const menuMod = createMenu({ $, icon, stageScale, closeDrawer, showBlankMenu,
+  panels: { get controlCenter() { return controlCenter; }, get searchMod() { return searchMod; } } });
 // 官方图标注入（HarmonyOSIcons.sketch 提取）
 function applyIcons() {
   const set = (sel, n) => { const el = $(sel); if (el) el.innerHTML = icon(n); };
@@ -40,7 +44,7 @@ function applyIcons() {
 }
 applyIcons();
 
-// ---------- 全局 TV 交互内核 ----------
+// ---------- 全局 TV 交互内核 · 黏合层 ----------
 // 官方依据（华为消费者业务支持文档）：
 //  · zh-cn16064481 桌面介绍：在应用图标长按遥控器确认键后拖动到任意位置松开 = 整理桌面；
 //    桌面空白处长按确认键 = 进入编辑页面（卡片 / 壁纸入口）
@@ -48,297 +52,17 @@ applyIcons();
 //  · zh-cn16068011：长按出现选择菜单后须松开 OK 键；按住不放直接移动会触发拖拽使菜单消失
 //  · zh-cn16064473：确认键短按=选择，长按=编辑菜单，菜单键长按=控制中心
 // 桌面等价映射：指针按住 800ms = OK 键长按；右键 = 菜单键；Enter/Space 长按 = 确认键长按
+// 菜单/子菜单/键盘导航/编辑菜单/重命名面板机制已拆到 ./menu.js（menuMod），此处只留
+// 指针按压/拖拽/整理状态与事件委托——监听注册顺序与拆分前一致。
 const LONG_MS = 800;      // 官方拖拽阈值
 const PRESS_TOL = 10;     // 长按判定前允许的抖动
 const DRAG_TOL = 8;       // 整理态下进入拖拽的位移
 
-let menuEl = null, menuIdx = -1;
-let menuOpener = null;    // 菜单弹出前的焦点，关闭后归还给遥控器
-let menuOpenerHint;       // 右键入口显式指定的焦点归还目标（undefined = 未指定；null = 不归还）
-let submenuEl = null, submenuOpener = null, submenuTimer = 0, submenuSeq = 0;
-let lastPointerType = 'mouse'; // 供子菜单区分鼠标点击（保留原动作）与触屏/键盘点按（展开子项）
-const SUBMENU_OPEN_MS = 80, SUBMENU_CLOSE_MS = 140;
 let organizing = false;   // 整理模式（TV 编辑页面）
 let press = null;         // 当前按压会话（指针 OK 键）
 let dragSess = null;      // 拖拽会话
-let clickGuard = null;    // 长按后抑制误触 click
 let keyHold = null;       // 键盘确认键长按
 let lastDragTs = 0;       // 拖拽结束后短暂屏蔽切页手势
-
-const PANEL_SEL = '#ctx-menu, #ctx-submenu, #mini-prompt, #drawer, #settings, #control-pop, #search-pop, #organize-bar, #toast';
-function isBlankTarget(t) {
-  if (!(t instanceof Element)) return false;
-  if (t.closest(PANEL_SEL)) return false;
-  return !t.closest('button, input, select, textarea, label, a, [data-tv-menu], [data-home], .ext-cell, .dock-item');
-}
-function menuEvent(el) {
-  const r = el.getBoundingClientRect();
-  return {
-    clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.bottom - 6),
-    target: el, preventDefault() {}, stopPropagation() {}, synthetic: true,
-  };
-}
-function guardClick(el) { clickGuard = { el, until: performance.now() + 700 }; }
-function activateTv(el) {
-  const t = el.classList?.contains('ext-cell') ? (el.querySelector('.ext-app') || el) : el;
-  t.click?.();
-}
-
-function clearSubmenuTimer() { clearTimeout(submenuTimer); submenuTimer = 0; }
-function scheduleCloseSubmenu(delay = SUBMENU_CLOSE_MS) {
-  clearSubmenuTimer();
-  submenuTimer = setTimeout(() => closeSubmenu(false), delay);
-}
-function closeSubmenu(restoreFocus = false) {
-  clearSubmenuTimer();
-  submenuSeq++; // 使仍在等待异步子项的打开流程失效
-  const opener = submenuOpener;
-  if (opener && opener.isConnected) {
-    opener.setAttribute('aria-expanded', 'false');
-    opener.removeAttribute('aria-controls');
-  }
-  if (submenuEl) { submenuEl.remove(); submenuEl = null; }
-  submenuOpener = null;
-  if (restoreFocus && opener && opener.isConnected) {
-    try { opener.focus({ preventScroll: true }); } catch { /* 忽略 */ }
-  }
-}
-function closeMenu(restore = true) {
-  closeSubmenu(false);
-  if (menuEl) { menuEl.remove(); menuEl = null; }
-  menuIdx = -1;
-  // 焦点归还：遥控器关闭菜单后仍停在此前的图标上；鼠标点击别处关闭时不抢焦点
-  if (restore && menuOpener && menuOpener.isConnected && menuOpener !== document.body) {
-    try { menuOpener.focus({ preventScroll: true }); } catch { /* 忽略 */ }
-  }
-  menuOpener = null;
-}
-function menuItems() {
-  return menuEl ? [...menuEl.querySelectorAll('.menu-item:not(:disabled)')] : [];
-}
-// 子菜单定位：与父菜单同处 #ui 缩放舞台，坐标按舞台缩放换算；右侧空间不足时向左翻转。
-function positionSubmenu(trigger) {
-  if (!submenuEl || !menuEl) return;
-  const s = stageScale();
-  const vw = innerWidth / s, vh = innerHeight / s;
-  const r = trigger.getBoundingClientRect();
-  const tr = { left: r.left / s, right: r.right / s, top: r.top / s };
-  submenuEl.style.maxHeight = Math.min(Math.round(vh * 0.7), 560) + 'px';
-  const w = submenuEl.getBoundingClientRect().width / s;
-  const h = Math.min(submenuEl.scrollHeight / s, Math.round(vh * 0.7), 560);
-  const flip = tr.right + w > vw - 8;
-  let left = flip ? tr.left - w + 2 : tr.right - 2; // 与父项微重叠 2px，形成连续热区防闪烁
-  left = Math.min(Math.max(8, left), Math.max(8, vw - w - 8));
-  const top = Math.min(Math.max(8, tr.top - 8), Math.max(8, vh - h - 8));
-  submenuEl.style.left = left + 'px';
-  submenuEl.style.top = top + 'px';
-  submenuEl.style.transformOrigin = flip ? 'right center' : 'left center';
-  submenuEl.classList.toggle('flip-left', flip);
-}
-// 渲染子菜单项：与父菜单共用 .menu-item 样式与点击/焦点语义，无递归子菜单（保持一层，避免多层遮挡）
-function buildSubmenu(trigger, children, label) {
-  const m = document.createElement('div');
-  m.id = 'ctx-submenu';
-  m.className = 'menu-sub';
-  m.setAttribute('role', 'menu');
-  m.setAttribute('aria-label', label || '子菜单');
-  m.addEventListener('pointerenter', clearSubmenuTimer);
-  m.addEventListener('pointerleave', () => scheduleCloseSubmenu());
-  for (const it of children) {
-    if (it.sep) { const s = document.createElement('div'); s.className = 'menu-sep'; m.appendChild(s); continue; }
-    const b = document.createElement('button');
-    b.className = 'menu-item' + (it.danger ? ' danger' : '');
-    b.setAttribute('role', 'menuitem');
-    b.disabled = !!it.disabled;
-    b.innerHTML = `<span class="menu-ico">${it.svg || icon(it.ico || 'more')}</span><span class="menu-label"></span>`;
-    b.querySelector('.menu-label').textContent = it.label;
-    b.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); it.fn && it.fn(); });
-    b.addEventListener('pointerenter', () => { try { b.focus({ preventScroll: true }); } catch { /* 忽略 */ } });
-    m.appendChild(b);
-  }
-  return m;
-}
-async function openSubmenu(trigger, focusFirst = false) {
-  const it = trigger.__menuItem;
-  if (!it || !menuEl || !it.children) return;
-  clearSubmenuTimer();
-  if (submenuOpener === trigger && submenuEl) {
-    if (focusFirst) submenuEl.querySelector('.menu-item:not(:disabled)')?.focus({ preventScroll: true });
-    return;
-  }
-  const token = ++submenuSeq;
-  let children = typeof it.children === 'function' ? it.children() : it.children;
-  if (children && typeof children.then === 'function') children = await children;
-  if (token !== submenuSeq || !menuEl || !trigger.isConnected) return;
-  if (!children || !children.length) return;
-  closeSubmenu(false);
-  submenuOpener = trigger;
-  trigger.setAttribute('aria-expanded', 'true');
-  trigger.setAttribute('aria-controls', 'ctx-submenu');
-  const m = buildSubmenu(trigger, children, it.label);
-  ($('#ui') || document.body).appendChild(m);
-  submenuEl = m;
-  positionSubmenu(trigger);
-  if (focusFirst) m.querySelector('.menu-item:not(:disabled)')?.focus({ preventScroll: true });
-}
-function showMenu(x, y, items, opts = {}) {
-  closeMenu(false); // 切换/重开菜单时不把焦点闪回旧打开者
-  if (!opts.keepPanels) { controlCenter.close({ immediate: true }); closeMenuOnlyOthers(); }
-  const active = document.activeElement;
-  menuOpener = opts.opener !== undefined ? opts.opener
-    : menuOpenerHint !== undefined ? menuOpenerHint
-    : (active && active !== document.body ? active : null);
-  const m = document.createElement('div');
-  m.id = 'ctx-menu';
-  m.setAttribute('role', 'menu');
-  m.addEventListener('pointerleave', () => scheduleCloseSubmenu(60));
-  if (opts.title) {
-    const h = document.createElement('div');
-    h.className = 'menu-head';
-    const t = document.createElement('div');
-    t.className = 'menu-title'; t.textContent = opts.title;
-    h.appendChild(t);
-    if (opts.desc) { const d = document.createElement('div'); d.className = 'menu-desc'; d.textContent = opts.desc; h.appendChild(d); }
-    m.appendChild(h);
-  }
-  for (const it of items) {
-    if (it.sep) { const s = document.createElement('div'); s.className = 'menu-sep'; m.appendChild(s); continue; }
-    const b = document.createElement('button');
-    b.className = 'menu-item' + (it.danger ? ' danger' : '');
-    b.setAttribute('role', 'menuitem');
-    b.disabled = !!it.disabled;
-    const hasChildren = !it.disabled && !!it.children;
-    b.__menuItem = it;
-    if (hasChildren) { b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); }
-    b.innerHTML = `<span class="menu-ico">${it.svg || icon(it.ico || 'more')}</span><span class="menu-label"></span>` +
-      (hasChildren ? `<span class="menu-arrow" aria-hidden="true">${icon('arrow_right')}</span>` : '');
-    b.querySelector('.menu-label').textContent = it.label;
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      // 鼠标点击保留原入口动作；键盘 Enter/Space 与触屏点按展开子项（触屏无悬停态）
-      if (hasChildren && (e.detail === 0 || lastPointerType !== 'mouse')) {
-        clearSubmenuTimer();
-        if (submenuOpener === b && submenuEl) closeSubmenu(true);
-        else openSubmenu(b, e.detail === 0);
-        return;
-      }
-      closeMenu();
-      it.fn && it.fn();
-    });
-    if (!it.disabled) {
-      b.addEventListener('pointerenter', (e) => {
-        const enabled = menuItems();
-        const i = enabled.indexOf(b);
-        if (i < 0) return;
-        menuIdx = i;
-        // 悬停与键盘索引同步：仅悬停后按 Enter 也命中当前高亮项
-        if (!opts.keepFocus) { try { b.focus({ preventScroll: true }); } catch { /* 忽略 */ } }
-        if (hasChildren) {
-          clearSubmenuTimer();
-          if (e.pointerType !== 'touch' && e.pointerType !== 'pen') submenuTimer = setTimeout(() => openSubmenu(b), SUBMENU_OPEN_MS);
-        } else if (submenuOpener) scheduleCloseSubmenu(60);
-      });
-      if (hasChildren) b.addEventListener('pointerleave', () => scheduleCloseSubmenu());
-    }
-    m.appendChild(b);
-  }
-  // 菜单挂在缩放舞台 #ui 内：字号/圆角/最大高度随舞台缩放，高分屏不再缩成半尺寸
-  const s = stageScale();
-  const vw = innerWidth / s, vh = innerHeight / s;
-  m.style.maxHeight = Math.min(Math.round(vh * 0.7), 560) + 'px';
-  ($('#ui') || document.body).appendChild(m);
-  const r = m.getBoundingClientRect();
-  const w = r.width / s, h = r.height / s;
-  const sx = x / s, sy = y / s;
-  const left = Math.min(Math.max(8, sx), Math.max(8, vw - w - 8));
-  const top = Math.min(Math.max(8, sy), Math.max(8, vh - h - 8));
-  m.style.left = left + 'px';
-  m.style.top = top + 'px';
-  // 弹出动画从点击点展开：水平对准光标，贴底翻转时原点改到底部
-  m.style.transformOrigin = `${Math.min(Math.max(12, sx - left), Math.max(12, w - 12))}px ${top < sy ? 'bottom' : 'top'}`;
-  menuEl = m;
-  const enabled = menuItems();
-  menuIdx = opts.safe ? Math.max(0, enabled.length - 1) : 0;
-  // 编辑菜单 keepFocus：不抢输入框焦点，光标与选区保持可见
-  if (!opts.keepFocus) enabled[menuIdx]?.focus({ preventScroll: true }); // 遥控器焦点默认落在首项（危险确认默认取消）
-}
-// 原生 confirm 的 TV 风格替代：列表式确认菜单（方向键上下 + 确认键 / Esc 返回）
-function showConfirm(x, y, { title = '请确认', desc = '', ok = '确定', danger = false, fn }) {
-  showMenu(x, y, [
-    { label: ok, ico: danger ? 'delete' : 'allread', danger, fn },
-    { label: '取消', ico: 'close', fn: () => {} },
-  ], { title, desc, safe: true });
-}
-function closeMenuOnlyOthers() {
-  if (!$('#search-pop').hidden) searchMod.close();
-  if (!$('#drawer').hidden) closeDrawer();
-}
-function handleMenuKey(e) {
-  if (!menuEl) return false;
-  // 子菜单已展开且焦点在其中：方向键在子项内循环，Esc/← 收起并把焦点还给父项
-  if (submenuEl && submenuEl.contains(document.activeElement)) {
-    const subs = [...submenuEl.querySelectorAll('.menu-item:not(:disabled)')];
-    if (!subs.length) return false;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault(); e.stopPropagation();
-      const i = subs.indexOf(document.activeElement);
-      const n = subs.length;
-      subs[((i + (e.key === 'ArrowDown' ? 1 : -1)) % n + n) % n].focus(); return true;
-    }
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault(); e.stopPropagation();
-      subs[Math.max(0, subs.indexOf(document.activeElement))]?.click(); return true;
-    }
-    if (e.key === 'Escape' || e.key === 'ArrowLeft') {
-      e.preventDefault(); e.stopPropagation();
-      closeSubmenu(true); return true;
-    }
-    return false;
-  }
-  const items = menuItems();
-  if (!items.length) return false;
-  const focused = items.indexOf(document.activeElement);
-  if (focused >= 0) menuIdx = focused;
-  const cur = items[Math.max(0, menuIdx)];
-  if (e.key === 'ArrowRight' && cur?.__menuItem?.children) {
-    e.preventDefault(); e.stopPropagation();
-    openSubmenu(cur, true); return true;
-  }
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault(); e.stopPropagation();
-    const n = items.length;
-    menuIdx = ((menuIdx + (e.key === 'ArrowDown' ? 1 : -1)) % n + n) % n;
-    if (submenuOpener && submenuOpener !== items[menuIdx]) closeSubmenu(false);
-    items[menuIdx].focus(); return true;
-  }
-  if (e.key === 'Enter' || e.key === ' ') {
-    if (cur?.__menuItem?.children) {
-      e.preventDefault(); e.stopPropagation();
-      if (submenuOpener === cur && submenuEl) closeSubmenu(true);
-      else openSubmenu(cur, true);
-      return true;
-    }
-    e.preventDefault(); e.stopPropagation();
-    cur?.click(); return true;
-  }
-  if (e.key === 'Escape' || e.key === 'ArrowLeft') {
-    e.preventDefault(); e.stopPropagation();
-    if (submenuEl) closeSubmenu(true); else closeMenu(); return true;
-  }
-  return false;
-}
-
-// 长按绑定改为全局委托：DOM 重建后无需重新挂监听，右键/键盘共用同一入口
-function bindLongPress(el, handler) {
-  if (!el) return;
-  el.dataset.tvMenu = '1';
-  el.__tvMenu = handler;
-}
-function fireMenu(el, e) {
-  if (el?.__tvMenu) el.__tvMenu(e || menuEvent(el));
-  else showBlankMenu(e?.clientX ?? innerWidth / 2, e?.clientY ?? innerHeight / 2);
-}
-
 // ---------- 整理模式（TV 编辑页面） ----------
 function enterOrganize(quiet = false) {
   if (organizing) return;
@@ -357,7 +81,7 @@ function exitOrganize(quiet = false) {
   organizing = false;
   document.body.classList.remove('organizing');
   $('#organize-bar').hidden = true;
-  closeMenu();
+  menuMod.closeMenu();
   if (!quiet) toast('桌面布局已保存');
 }
 async function restoreAllCards() {
@@ -412,7 +136,7 @@ function showBlankMenu(x, y) {
   ];
   if (!homeLayoutIsDefault() || !timeWeatherOn) items.push({ label: '恢复默认布局', ico: 'refresh', fn: restoreAllCards });
   items.push({ sep: true }, { label: '显示原桌面', ico: 'close', fn: () => window.desktop.showOriginalDesktop() });
-  showMenu(x, y, items);
+  menuMod.showMenu(x, y, items);
 }
 
 // ---------- 拖拽排序（iOS 式：浮起 ghost + 占位让位 + 跨区移动） ----------
@@ -467,7 +191,7 @@ function startDrag(el, ev) {
     ox: ev.clientX - r.left, oy: ev.clientY - r.top, hit: null, overPath: null, tileStyles,
   };
   document.body.classList.add('sorting');
-  guardClick(el);
+  menuMod.guardClick(el);
   moveDrag(ev);
 }
 function placePlaceholder(zone, x, y) {
@@ -555,68 +279,31 @@ function cancelPress() {
 }
 
 // 右键 = 菜单键：图标出自身菜单，空白出桌面菜单，输入框出编辑菜单；全局屏蔽 Chromium 原生菜单
-const EDIT_ICONS = {
-  cut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.5" cy="17.5" r="2.7"/><circle cx="17.5" cy="17.5" r="2.7"/><path d="M8.4 15.6L18 4M15.6 15.6L6 4"/></svg>',
-  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 5.5v-.2a1.8 1.8 0 0 0-1.8-1.8H6A2 2 0 0 0 4 5.5v7.7a1.8 1.8 0 0 0 1.8 1.8h.2"/></svg>',
-  paste: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1M9 11h6M9 15h4"/></svg>',
-  selectAll: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="17" height="17" rx="3" stroke-dasharray="3.2 2.6"/><rect x="8" y="8" width="8" height="8" rx="1.6" fill="currentColor" stroke="none"/></svg>',
-};
-function isTextEditable(el) {
-  if (!el || el.tagName === 'SELECT' || el.tagName === 'BUTTON') return false;
-  if (el.isContentEditable) return true;
-  if (el.tagName === 'TEXTAREA') return true;
-  if (el.tagName !== 'INPUT') return false;
-  return ['text', 'search', 'email', 'url', 'tel', 'password', 'number'].includes((el.type || 'text').toLowerCase());
-}
-function showEditMenu(x, y, field) {
-  const writable = !field.disabled && !field.readOnly && !field.hasAttribute('readonly');
-  let hasSel = false, hasContent = false;
-  if (field.tagName === 'INPUT' || field.tagName === 'TEXTAREA') {
-    try {
-      hasSel = field.selectionEnd > field.selectionStart;
-      hasContent = (field.value || '').length > 0;
-    } catch { /* 部分 input 类型不支持 selection API */ }
-  } else {
-    hasSel = !!String(getSelection() || '').length;
-    hasContent = (field.textContent || '').length > 0;
-  }
-  const act = (cmd) => () => {
-    try { field.focus({ preventScroll: true }); } catch { /* 忽略 */ }
-    window.desktop.editAction(cmd);
-  };
-  showMenu(x, y, [
-    { label: '剪切', svg: EDIT_ICONS.cut, disabled: !writable || !hasSel, fn: act('cut') },
-    { label: '复制', svg: EDIT_ICONS.copy, disabled: !hasSel, fn: act('copy') },
-    { label: '粘贴', svg: EDIT_ICONS.paste, disabled: !writable, fn: act('paste') },
-    { sep: true },
-    { label: '全选', svg: EDIT_ICONS.selectAll, disabled: !hasContent, fn: act('selectAll') },
-  ], { keepFocus: true, keepPanels: true, opener: field });
-}
 document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   const field = e.target.closest?.('input, textarea, [contenteditable]');
-  if (field && isTextEditable(field)) {
+  if (field && menuMod.isTextEditable(field)) {
     e.stopPropagation();
-    showEditMenu(e.clientX, e.clientY, field);
+    menuMod.showEditMenu(e.clientX, e.clientY, field);
     return;
   }
   const el = e.target.closest?.('[data-tv-menu]');
   // 右键目标就是本次菜单的焦点归还对象；空白右键不继承旧焦点，避免关闭后焦点乱跳
-  menuOpenerHint = el || null;
+  menuMod.setMenuOpenerHint(el || null);
   try {
     if (el && el.__tvMenu) { e.stopPropagation(); el.__tvMenu(e); return; } // 右键不产生 click，无需抑制
-    if (isBlankTarget(e.target)) showBlankMenu(e.clientX, e.clientY);
+    if (menuMod.isBlankTarget(e.target)) showBlankMenu(e.clientX, e.clientY);
   } finally {
-    menuOpenerHint = undefined;
+    menuMod.setMenuOpenerHint(undefined);
   }
 });
 // 舞台缩放/窗口尺寸变化后菜单定位会失效：直接收起，避免悬空在旧像素位置
-addEventListener('resize', () => closeMenu(false));
+addEventListener('resize', () => menuMod.closeMenu(false));
 // 指针按压 = OK 键按住：800ms 触发；松开保留菜单，按住移动则菜单消失进入拖拽
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const el = e.target.closest?.('[data-tv-menu]');
-  const blank = !el && isBlankTarget(e.target);
+  const blank = !el && menuMod.isBlankTarget(e.target);
   if (!el && !blank) return;
   cancelPress();
   press = { el, blank, x: e.clientX, y: e.clientY, fired: false, instant: !!(organizing && el), t: 0, src: e.target };
@@ -628,7 +315,7 @@ document.addEventListener('pointerdown', (e) => {
     press.el?.classList.remove('tv-pressing');
     if (press.blank) { enterOrganize(true); return; } // 空白处 → 编辑页面工具条
     enterOrganize(true);
-    fireMenu(press.el, {
+    menuMod.fireMenu(press.el, {
       clientX: press.x, clientY: press.y, target: press.src,
       preventDefault() {}, stopPropagation() {}, synthetic: true,
     });
@@ -641,7 +328,7 @@ document.addEventListener('pointermove', (e) => {
   if (!press.fired && !press.instant) { if (dist > PRESS_TOL) cancelPress(); return; }
   if (press.blank) return;
   if (dist > (press.instant ? DRAG_TOL : 12) && !dragSess) {
-    closeMenu();               // 官方：不松开就移动 → 选择菜单消失，开始拖拽
+    menuMod.closeMenu();               // 官方：不松开就移动 → 选择菜单消失，开始拖拽
     startDrag(press.el, e);
   }
 });
@@ -650,49 +337,24 @@ for (const type of ['pointerup', 'pointercancel']) {
     const p = press;
     if (dragSess) finishDrag();
     cancelPress();
-    if (p && p.fired && p.el) guardClick(p.el); // 长按松手后的 click 不应启动应用（按住多久都不会提前过期）
+    if (p && p.fired && p.el) menuMod.guardClick(p.el); // 长按松手后的 click 不应启动应用（按住多久都不会提前过期）
   });
 }
 addEventListener('blur', () => { if (dragSess) finishDrag(); cancelPress(); }); // 指针移出窗口兜底
 // 整理态下短按图标 = 选中（弹菜单，不启动应用）；点空白 = 完成整理
 document.addEventListener('click', (e) => {
-  if (clickGuard) {
-    // 长按 / 横滑后的 click 可能落在按下节点的公共祖先上（浏览器按最近共同祖先派发），
-    // 所以除了「同元素 / 后代」还要拦「祖先」，否则会误启动应用
-    if (performance.now() < clickGuard.until && (e.target === clickGuard.el || clickGuard.el?.contains(e.target) || e.target?.contains?.(clickGuard.el))) {
-      e.preventDefault(); e.stopPropagation(); clickGuard = null; return;
-    }
-    clickGuard = null;
-  }
+  if (menuMod.blockedByClickGuard(e)) { e.preventDefault(); e.stopPropagation(); return; }
   if (!organizing) return;
-  if (e.target.closest?.(PANEL_SEL)) return;
+  if (e.target.closest?.(menuMod.PANEL_SEL)) return;
   const el = e.target.closest?.('[data-tv-menu]');
-  if (el && el.__tvMenu) { e.preventDefault(); e.stopPropagation(); fireMenu(el, menuEvent(el)); return; }
-  if (isBlankTarget(e.target)) exitOrganize();
+  if (el && el.__tvMenu) { e.preventDefault(); e.stopPropagation(); menuMod.fireMenu(el, menuMod.menuEvent(el)); return; }
+  if (menuMod.isBlankTarget(e.target)) exitOrganize();
 }, true);
 document.addEventListener('dragstart', (e) => { if (organizing || dragSess) e.preventDefault(); }); // 禁用原生 HTML5 拖放
 
-// 重命名小面板（TV 列表菜单里的「重命名」入口）
-function showPrompt(x, y, value, cb) {
-  closeMenu();
-  const p = $('#mini-prompt');
-  const input = $('#mini-input');
-  input.value = value || '';
-  p.hidden = false;
-  // 面板位于 zoom 舞台内：client 坐标需除以舞台缩放，否则非 100% 缩放下位置会二次偏移
-  const s = stageScale();
-  const r = p.getBoundingClientRect();
-  const w = r.width / s, h = r.height / s;
-  p.style.left = Math.min(Math.max(8, x / s), innerWidth / s - w - 8) + 'px';
-  p.style.top = Math.min(Math.max(8, y / s - h - 8), innerHeight / s - h - 8) + 'px';
-  input.focus(); input.select();
-  const done = (ok) => { p.hidden = true; $('#mini-ok').onclick = null; input.onkeydown = null; if (ok) cb(input.value.trim()); };
-  $('#mini-ok').onclick = () => done(true);
-  input.onkeydown = (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
-}
 document.addEventListener('pointerdown', (e) => {
-  lastPointerType = e.pointerType || 'mouse';
-  if (!e.target.closest('#ctx-menu, #ctx-submenu')) closeMenu(false); // 点别处收起：不把焦点抢回旧菜单打开者
+  menuMod.setLastPointerType(e.pointerType || 'mouse');
+  if (!e.target.closest('#ctx-menu, #ctx-submenu')) menuMod.closeMenu(false); // 点别处收起：不把焦点抢回旧菜单打开者
   if (!e.target.closest('#mini-prompt')) $('#mini-prompt').hidden = true;
 }, true);
 // 编辑页面工具条：卡片 / 常驻 Dock / 壁纸 / 完成
@@ -787,7 +449,7 @@ function setTimeWeatherEnabled(on) {
   window.desktop.setSetting('showTimeWeather', timeWeatherOn);
   toast(timeWeatherOn ? '已显示时间天气' : '已隐藏时间天气，可在设置「天气与位置」或「恢复首页布局」找回');
 }
-bindLongPress($('#hero'), (e) => showMenu(e.clientX, e.clientY, [
+menuMod.bindLongPress($('#hero'), (e) => menuMod.showMenu(e.clientX, e.clientY, [
   { label: '刷新天气', ico: 'refresh', fn: refreshWeather },
   { sep: true },
   { label: '删除时间天气', ico: 'delete', danger: true, fn: () => setTimeWeatherEnabled(false) },
@@ -913,7 +575,7 @@ function addVideoApp(app) {
   const current = videoList();
   // 已满时列出当前视频应用，选一个替换；取消时不做任何改动
   if (current.length >= FOLDERS.video.max) {
-    showMenu(innerWidth / 2, innerHeight / 2, [
+    menuMod.showMenu(innerWidth / 2, innerHeight / 2, [
       ...current.map((old) => ({
         label: `替换「${old.name}」`, ico: 'add', fn: () => {
           detachFromOtherHome(app, 'video');
@@ -1010,11 +672,11 @@ function miniIconButton(app, label, onMenu) {
   b.appendChild(makeTile(app));
   b.addEventListener('click', (e) => { e.stopPropagation(); launchApp(app); });
   b.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.stopPropagation(); b.click(); } });
-  const menu = onMenu || ((e) => showMenu(e.clientX, e.clientY, [
+  const menu = onMenu || ((e) => menuMod.showMenu(e.clientX, e.clientY, [
     { label: '打开', ico: 'play', fn: () => launchApp(app) },
     { label: `添加到${zoneTitle('folder')}`, ico: 'add', fn: () => addFolderApp(app) },
   ]));
-  bindLongPress(b, (e) => { e.stopPropagation(); menu(e); });
+  menuMod.bindLongPress(b, (e) => { e.stopPropagation(); menu(e); });
   return b;
 }
 // ---------- 首页布局（区域级增量渲染 / 文件夹卡 / buildHome）；音乐卡 + 歌词已拆到 ./music.js（musicMod）----------
@@ -1073,16 +735,16 @@ function buildFolderCard(el) {
     b.setAttribute('aria-label', app.name);
     b.appendChild(makeTile(app));
     b.addEventListener('click', (e) => { e.stopPropagation(); launchApp(app); });
-    bindLongPress(b, (e) => {
+    menuMod.bindLongPress(b, (e) => {
       e.stopPropagation();
       if (zone === 'video') {
-        showMenu(e.clientX, e.clientY, [
+        menuMod.showMenu(e.clientX, e.clientY, [
           { label: '打开', ico: 'play', fn: () => launchApp(app) },
           { label: `从「${title}」移除`, ico: 'delete', danger: true, fn: () => removeVideoApp(app) },
         ]);
         return;
       }
-      showMenu(e.clientX, e.clientY, [
+      menuMod.showMenu(e.clientX, e.clientY, [
         { label: '打开', ico: 'play', fn: () => launchApp(app) },
         { label: `添加应用到「${title}」`, ico: 'add', fn: () => openDrawer('folder') },
         { label: `从「${title}」移除`, ico: 'delete', danger: true, fn: () => {
@@ -1260,7 +922,7 @@ function dockButton(app, zone) { // zone: 'freq' | 'usage'
   b.setAttribute('aria-label', b.title);
   fillIcon(b, app);
   b.addEventListener('click', () => launchApp(app));
-  bindLongPress(b, (e) => { e.stopPropagation(); showDockMenu(e, app, zone); });
+  menuMod.bindLongPress(b, (e) => { e.stopPropagation(); showDockMenu(e, app, zone); });
   return b;
 }
 function showDockMenu(e, app, zone) {
@@ -1280,7 +942,7 @@ function showDockMenu(e, app, zone) {
       toast(`已从历史移除「${app.name}」`);
     } });
   }
-  showMenu(e.clientX, e.clientY, items);
+  menuMod.showMenu(e.clientX, e.clientY, items);
 }
 function buildDockRecent() {
   // 历史区按时间独立展示，不参与首页固定区域去重
@@ -1318,7 +980,7 @@ function buildDock() {
     all.innerHTML = icon('view_grid');
     all.addEventListener('click', () => openDrawer(false));
     // 右键复用桌面菜单，不单独维护一套入口
-    bindLongPress(all, (e) => { e.stopPropagation(); showBlankMenu(e.clientX, e.clientY); });
+    menuMod.bindLongPress(all, (e) => { e.stopPropagation(); showBlankMenu(e.clientX, e.clientY); });
   }
   if (freq.lastElementChild !== all) freq.appendChild(all);
   buildDockRecent();
@@ -1374,7 +1036,7 @@ function addFolderApp(app) {
   const current = folderCurrent();
   // 已满时列出当前文件夹应用，选一个替换；取消时不做任何改动
   if (current.length >= 9) {
-    showMenu(innerWidth / 2, innerHeight / 2, [
+    menuMod.showMenu(innerWidth / 2, innerHeight / 2, [
       ...current.map((old) => ({
         label: `替换「${old.name}」`, ico: 'add', fn: () => {
           detachFromOtherHome(app, 'folder');
@@ -1445,12 +1107,12 @@ function renderDots() {
     d.title = p.name + (i >= BUILTIN.length ? '（长按 / 右键管理）' : '');
     d.addEventListener('click', () => switchPage(i));
     if (i >= BUILTIN.length) {
-      bindLongPress(d, (e) => {
+      menuMod.bindLongPress(d, (e) => {
         const p = pages()[i];
-        showMenu(e.clientX, e.clientY, [
-          { label: '重命名', ico: 'more', fn: () => showPrompt(e.clientX, e.clientY - 60, p.name, (v) => { if (v) { p.name = v; savePages(); renderDots(); renderExt(); toast('已重命名'); } }) },
+        menuMod.showMenu(e.clientX, e.clientY, [
+          { label: '重命名', ico: 'more', fn: () => menuMod.showPrompt(e.clientX, e.clientY - 60, p.name, (v) => { if (v) { p.name = v; savePages(); renderDots(); renderExt(); toast('已重命名'); } }) },
           { label: '删除拓展页', ico: 'delete', danger: true, fn: () => {
-            showConfirm(e.clientX, e.clientY, {
+            menuMod.showConfirm(e.clientX, e.clientY, {
               title: '删除拓展页', desc: `「${p.name}」中的应用快捷方式将被移除。`, ok: '删除', danger: true,
               fn: () => {
                 extPages.splice(i - BUILTIN.length, 1);
@@ -1494,8 +1156,8 @@ function renderExt() {
     b.title = app.name + '（长按 / 右键打开菜单）';
     b.appendChild(makeTile(app));
     b.addEventListener('click', () => launchApp(app));
-    bindLongPress(cell, (e) => {
-      showMenu(e.clientX, e.clientY, [
+    menuMod.bindLongPress(cell, (e) => {
+      menuMod.showMenu(e.clientX, e.clientY, [
         { label: '打开', ico: 'play', fn: () => launchApp(app) },
         { label: '从拓展页移除', ico: 'delete', danger: true, fn: () => {
           p.apps = p.apps.filter(x => x !== path);
@@ -1577,7 +1239,7 @@ function endSwipe(commit) {
   const d = drag; drag = null;
   const s = d && d.scene;
   if (!s) return;
-  if (d.moved && Math.abs(d.dx) > 12) guardClick(d.src); // 横向拖动后松手不触发卡片 click
+  if (d.moved && Math.abs(d.dx) > 12) menuMod.guardClick(d.src); // 横向拖动后松手不触发卡片 click
   const settle = () => { s.classList.add('swipe-settle'); s.style.transform = ''; setTimeout(() => s.classList.remove('swipe-settle'), 460); };
   if (!commit || performance.now() - lastDragTs < 350) { settle(); return; } // 取消 / 刚拖完卡片排序
   if (Math.abs(d.dx) > 60 || Math.abs(d.v) > .35) {
@@ -1621,7 +1283,7 @@ function renameFolderCard(card, x, y) {
   const id = card.dataset.cardId;
   const desc = currentHomeLayout().find(c => c.id === id);
   if (!desc) return;
-  showPrompt(x, y, desc.title || folderCardTitle(card), (v) => {
+  menuMod.showPrompt(x, y, desc.title || folderCardTitle(card), (v) => {
     const name = v.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 12);
     if (!name) return;
     homeLayout = currentHomeLayout().map(c => (c.id === id ? { ...c, title: name } : { ...c }));
@@ -1682,17 +1344,17 @@ function openHomeCardMenu(card, e) {
     );
   }
   items.push({ label: '删除卡片', ico: 'delete', danger: true, fn: () => removeHomeCard(card.dataset.cardId || 'music', title) });
-  showMenu(e.clientX, e.clientY, items);
+  menuMod.showMenu(e.clientX, e.clientY, items);
 }
 function bindHomeCardMenu(card) {
   if (card.dataset.menuBound === '1') return;
   card.dataset.menuBound = '1';
-  bindLongPress(card, (e) => openHomeCardMenu(card, e));
+  menuMod.bindLongPress(card, (e) => openHomeCardMenu(card, e));
   if (card.dataset.cardType === 'music') {
     // 音乐卡播放/暂停/切歌按钮共用卡片长按菜单，同时获得遥控器短按激活语义
     for (const sel of ['#music-play', '#music-prev', '#music-next']) {
       const btn = card.querySelector(sel);
-      if (btn) bindLongPress(btn, (e) => openHomeCardMenu(card, e));
+      if (btn) menuMod.bindLongPress(btn, (e) => openHomeCardMenu(card, e));
     }
   }
 }
@@ -1705,13 +1367,13 @@ const cursorGlow = createCursorGlow($('#cursor-glow'), {
 });
 
 // ---------- 设置面板（三分类导航）已拆到 ./settings.js（settings）----------
-const settings = createSettings({ $, toast, setLyricsEnabled: musicMod.setLyricsEnabled, showConfirm, enterOrganize, restoreAllCards, applyTimeWeather, openSearch: () => searchMod.open(), cardLight, cursorGlow });
+const settings = createSettings({ $, toast, setLyricsEnabled: musicMod.setLyricsEnabled, showConfirm: menuMod.showConfirm, enterOrganize, restoreAllCards, applyTimeWeather, openSearch: () => searchMod.open(), cardLight, cursorGlow });
 $('#btn-search').addEventListener('click', () => searchMod.open());
 
 // ---------- 控制中心已拆到 ./control-center.js（controlCenter）----------
 const controlCenter = createControlCenter({ $, settings });
 // ---------- 全局搜索（Ctrl+K）已拆到 ./search.js（searchMod）；依赖 pages / settings / controlCenter，故在其后创建 ----------
-const searchMod = createSearch({ $, icon, pages, closeMenu, enterOrganize, restoreAllCards, makeTile, allApps, launchApp,
+const searchMod = createSearch({ $, icon, pages, closeMenu: menuMod.closeMenu, enterOrganize, restoreAllCards, makeTile, allApps, launchApp,
                                  zoneTitle, openDrawer, closeDrawer, addExtPage, switchPage, settings, controlCenter });
 
 // ---------- 键盘导航 / 遥控器按键语义 ----------
@@ -1720,22 +1382,22 @@ document.addEventListener('keydown', (e) => {
   // Ctrl/⌘ + K：全局搜索（任何状态下都可唤起，再按一次关闭）
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
-    if ($('#search-pop').hidden) { closeMenu(); searchMod.open(); } else searchMod.close();
+    if ($('#search-pop').hidden) { menuMod.closeMenu(); searchMod.open(); } else searchMod.close();
     return;
   }
   // 搜索面板打开时优先接管 ↑↓ / Enter：结果列表高亮循环，输入法组词期间放行
   if (!$('#search-pop').hidden && searchMod.handleKey(e)) return;
-  if (menuEl) { if (!handleMenuKey(e)) e.preventDefault(); return; }
+  if (menuMod.isMenuOpen()) { if (!menuMod.handleMenuKey(e)) e.preventDefault(); return; }
   if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { // 菜单键 / Shift+F10：焦点元素 / 输入框 / 桌面空白
     e.preventDefault();
     const ae0 = document.activeElement;
-    if (ae0 && isTextEditable(ae0)) {
+    if (ae0 && menuMod.isTextEditable(ae0)) {
       const r0 = ae0.getBoundingClientRect();
-      showEditMenu(r0.left + r0.width / 2, r0.bottom, ae0);
+      menuMod.showEditMenu(r0.left + r0.width / 2, r0.bottom, ae0);
       return;
     }
     const el = ae0?.closest?.('[data-tv-menu]');
-    if (el && el.__tvMenu) fireMenu(el, menuEvent(el));
+    if (el && el.__tvMenu) menuMod.fireMenu(el, menuMod.menuEvent(el));
     else showBlankMenu(innerWidth / 2, innerHeight / 2);
     return;
   }
@@ -1759,7 +1421,7 @@ document.addEventListener('keydown', (e) => {
       h.t = setTimeout(() => {
         h.fired = true; keyHold = null;
         enterOrganize(true);
-        fireMenu(el, menuEvent(el));
+        menuMod.fireMenu(el, menuMod.menuEvent(el));
       }, LONG_MS);
       keyHold = h;
       return;
@@ -1788,7 +1450,7 @@ document.addEventListener('keyup', (e) => {
   if (!keyHold || (e.key !== 'Enter' && e.key !== ' ')) return;
   const h = keyHold; keyHold = null;
   clearTimeout(h.t);
-  if (!h.fired) activateTv(h.el); // 短按确认键 = 原样打开
+  if (!h.fired) menuMod.activateTv(h.el); // 短按确认键 = 原样打开
 });
 
 // ---------- 启动 ----------
