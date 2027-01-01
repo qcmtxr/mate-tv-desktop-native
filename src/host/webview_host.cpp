@@ -1,4 +1,5 @@
 #include "webview_host.h"
+#include "verify_hooks.h"
 #include "../bridge/webview_bridge.h"
 #include "../common/fs_util.h"
 #include "../common/protocol.h"
@@ -82,7 +83,7 @@ class EnvOptions : public ICoreWebView2EnvironmentOptions, public ICoreWebView2E
     char b[8]{};
     std::wstring args = L"--force-device-scale-factor=1";
     args += kLocalOnlyProxyArgs;
-    if (GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
+    if (verify::singleShotRequested()) {
       args += L" --disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling"
               L" --disable-backgrounding-occluded-windows";
     }
@@ -152,189 +153,6 @@ class EnvOptions : public ICoreWebView2EnvironmentOptions, public ICoreWebView2E
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE SetCustomSchemeRegistrations(UINT32, ICoreWebView2CustomSchemeRegistration**) override { return S_OK; }
-};
-
-void writeUtf8File(const std::wstring& path, const std::string& content) {
-  FILE* f = _wfopen(path.c_str(), L"wb");
-  if (f) { fwrite(content.data(), 1, content.size(), f); fclose(f); }
-}
-
-// ---------- 视觉验证：DOM 报告 ----------
-class ExecScriptDone : public HandlerBase<ICoreWebView2ExecuteScriptCompletedHandler, nullptr> {
- public:
-  explicit ExecScriptDone(const std::wstring& outPath) : out_(outPath) { iid_ = IID_ICoreWebView2ExecuteScriptCompletedHandler; }
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-    if (!ppv) return E_POINTER;
-    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, iid_)) { *ppv = this; AddRef(); return S_OK; }
-    *ppv = nullptr;
-    return E_NOINTERFACE;
-  }
-  HRESULT STDMETHODCALLTYPE Invoke(HRESULT, LPCWSTR resultJson) override {
-    std::string j = resultJson ? wideToUtf8(resultJson) : "";
-    logLine("[verify] dom report: " + j);
-    writeUtf8File(out_, j);
-    if (std::getenv("MATE_VERIFY_EXIT") && quitHandler_) quitHandler_();
-    return S_OK;
-  }
-
-  void setQuitHandler(std::function<void()> h) { quitHandler_ = std::move(h); }
-
- private:
-  std::wstring out_;
-  GUID iid_{};
-  std::function<void()> quitHandler_;
-};
-
-class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandler, nullptr> {
- public:
-  CaptureDone(std::wstring outPath, std::function<void()> quitHandler, ICoreWebView2* webview)
-      : out_(std::move(outPath)), quitHandler_(std::move(quitHandler)), webview_(webview) {
-    iid_ = IID_ICoreWebView2CapturePreviewCompletedHandler;
-  }
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-    if (!ppv) return E_POINTER;
-    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, iid_)) { *ppv = this; AddRef(); return S_OK; }
-    *ppv = nullptr;
-    return E_NOINTERFACE;
-  }
-  HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr) override {
-    logLine("[verify] capture preview hr=" + std::to_string(hr));
-    std::wstring domOut = out_ + L".json";
-    // 设置写入探针（仅测试用）：MATE_VERIFY_SETTING_PROBE="lyrics=0" 时在抓快照前调用
-    // 一次 setSetting 并读回，用来验证"页面写入 → 宿主保存 → 重载后重新读到"的完整链路。
-    bool probeOn = false;
-    // 支持逗号分隔的多条写入（"lyrics=0,glow=0,lyrics=1"），用于构造连续快速切换
-    std::vector<std::pair<std::string, bool>> probeOps;
-    const std::string probeSpec = envStr("MATE_VERIFY_SETTING_PROBE");
-    if (probeSpec.size() > 3) {
-      size_t pos = 0;
-      while (pos <= probeSpec.size()) {
-        const size_t comma = probeSpec.find(',', pos);
-        const std::string item = probeSpec.substr(
-            pos, comma == std::string::npos ? std::string::npos : comma - pos);
-        const size_t eq = item.find('=');
-        if (eq != std::string::npos && eq + 2 == item.size() && eq > 0 && eq <= 24) {
-          const std::string key = item.substr(0, eq);
-          const char v = item[eq + 1];
-          bool keyOk = !key.empty();
-          for (char c : key) if (!isalnum((static_cast<unsigned char>(c)))) keyOk = false;
-          if (keyOk && (v == '0' || v == '1')) probeOps.emplace_back(key, v == '1');
-        }
-        if (comma == std::string::npos) break;
-        pos = comma + 1;
-      }
-      if (!probeOps.empty()) probeOn = true;
-    }
-
-    std::wstring probeJs;
-    if (probeOn) {
-      // 只发起写入，不等待（ExecuteScript 不等 Promise）；读取走页面维护的同步快照。
-      // 多条按顺序连发，模拟用户连续快速切换设置。
-      for (const auto& op : probeOps) {
-        probeJs += L"try { window.desktop.setSetting(\"" + utf8ToWide(op.first) + L"\", " +
-                  (op.second ? L"true" : L"false") + L"); } catch (e) {}\n        ";
-      }
-    }
-
-    // 媒体命令探针（仅测试用）：MATE_VERIFY_MEDIA_CMD=toggle|play|pause|next|prev
-    // 只对文件名含 "dom0" 的快照执行一次，用于验证恢复后的命令链路是否真的到达媒体层，
-    // 以及是否出现"一次点击执行两次"（重复监听）。
-    const std::string mediaCmd = envStr("MATE_VERIFY_MEDIA_CMD");
-    if (!mediaCmd.empty() && out_.find(L"dom0") != std::wstring::npos &&
-        (mediaCmd == "toggle" || mediaCmd == "play" || mediaCmd == "pause" ||
-         mediaCmd == "next" || mediaCmd == "prev")) {
-      probeJs += L"try { window.desktop.mediaCommand(\"" + utf8ToWide(mediaCmd) + L"\"); } catch (e) {}\n        ";
-    }
-
-    // UI 级探针（仅测试用）：MATE_VERIFY_UI_TOGGLE=lyrics → 在本帧快照脚本里真实点击该开关。
-    // 只对 dom0 执行一次，回滚结果由后续帧（dom1）读取：用来验证"保存失败时界面不能假装成功"。
-    const std::string uiToggle = envStr("MATE_VERIFY_UI_TOGGLE");
-    if (!uiToggle.empty() && out_.find(L"dom0") != std::wstring::npos) {
-      const wchar_t* el = nullptr;
-      if (uiToggle == "lyrics") el = L"#set-lyrics";
-      else if (uiToggle == "glow") el = L"#set-glow";
-      else if (uiToggle == "glass") el = L"#set-glass";
-      else if (uiToggle == "showTimeWeather") el = L"#set-show-weather";
-      else if (uiToggle == "fullscreen") el = L"#set-fullscreen";
-      if (el) {
-        probeJs += std::wstring(L"try { const el = document.querySelector(\"") + el +
-                   L"\"); if (el) el.click(); } catch (e) {}\n        ";
-        logLine("[verify] ui toggle scheduled: " + uiToggle);
-      }
-    }
-
-    const std::wstring script = std::wstring(LR"JS((function() {
-      try {
-        const imgs = Array.from(document.querySelectorAll('img'));
-        const homeRow = document.getElementById('home-row');
-        // 设置侧验收：页面本次加载后从宿主读到的值（页面在启动/invalidations 时写入该快照）
-        const rawCfg = window.__settingsSnapshot;
-        const cfg = rawCfg ? { glass: rawCfg.glass, glow: rawCfg.glow, fullscreen: rawCfg.fullscreen,
-                               lyrics: rawCfg.lyrics, showTimeWeather: rawCfg.showTimeWeather,
-                               lastPage: rawCfg.lastPage, hasWallpaper: !!rawCfg.wallpaper,
-                               keys: Object.keys(rawCfg).length } : null;
-        )JS") + probeJs + LR"JS(return JSON.stringify({)JS" + LR"JS(
-          dpr: window.devicePixelRatio,
-          inner: [window.innerWidth, window.innerHeight],
-          apiType: typeof window.desktop,
-          imgsTotal: imgs.length,
-          imgsLoaded: imgs.filter(i => i.complete && i.naturalWidth > 0).length,
-          homeCards: homeRow ? homeRow.children.length : -1,
-          bodyBg: getComputedStyle(document.body).backgroundColor,
-          firstCardRect: homeRow && homeRow.children[0] ? homeRow.children[0].getBoundingClientRect().toJSON() : null,
-          settings: cfg,
-          // 落盘失败闭环验收：开关控件的实际勾选态 + 提示条文本。
-          // 只看 settings 无法区分"宿主回滚了内存值"与"界面仍显示新值"。
-          toggle: (function() {
-            const ids = ['set-lyrics', 'set-glow', 'set-glass', 'set-show-weather', 'set-fullscreen'];
-            const o = {};
-            for (const id of ids) {
-              const n = document.getElementById(id);
-              if (n) o[id] = !!n.checked;
-            }
-            return o;
-          })(),
-          toast: (function() {
-            const n = document.getElementById('toast');
-            return n ? (n.textContent || '').trim() : '';
-          })(),
-          // 故障恢复验收：音乐卡片是否真的拿回状态（不是只看窗口是否重新出现）
-          music: (function() {
-            const card = document.getElementById('home-music');
-            if (!card) return { present: false };
-            const txt = (id) => { const n = document.getElementById(id); return n ? (n.textContent || '').trim() : ''; };
-            const cover = document.getElementById('music-cover');
-            const fill = document.getElementById('music-progress-fill');
-            const btn = (id) => { const n = document.getElementById(id); return !!n && !n.hidden; };
-            return {
-              present: true,
-              cls: card.className,
-              tag: txt('music-tag'),
-              name: txt('music-name'),
-              sub: txt('music-sub'),
-              time: txt('music-time') + ' / ' + txt('music-duration'),
-              coverLoaded: !!(cover && cover.complete && cover.naturalWidth > 0),
-              progressWidth: fill ? Math.round(fill.getBoundingClientRect().width * 100) / 100 : -1,
-              btns: { prev: btn('music-prev'), play: btn('music-play'), next: btn('music-next') }
-            };
-          })()
-        });
-      } catch (e) {
-        return JSON.stringify({ error: String(e && (e.stack || e.message)) });
-      }
-    })())JS";
-    auto* done = new ExecScriptDone(domOut);
-    done->setQuitHandler(quitHandler_);
-    if (webview_) webview_->ExecuteScript(script.c_str(), done);
-    else delete done;
-    return S_OK;
-  }
-
- private:
-  std::wstring out_;
-  GUID iid_{};
-  std::function<void()> quitHandler_;
-  ICoreWebView2* webview_ = nullptr;
 };
 
 // ---------- WebView2 事件处理器（只转发；所有决策集中在 WebViewHost） ----------
@@ -687,7 +505,7 @@ void WebViewHost::attachHandlersAndNavigate(uint64_t gen) {
     fallbackArmed_ = true;
   }
 
-  if (!verifyScheduled_ && GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
+  if (!verifyScheduled_ && verify::singleShotRequested()) {
     verifyScheduled_ = true;
     SetTimer(hwnd_, IDT_VERIFY_CAPTURE, 6000, nullptr);
     SetTimer(hwnd_, IDT_VERIFY_EXIT, 20000, nullptr);
@@ -919,11 +737,9 @@ void WebViewHost::onNavigationCompleted(bool success, int webErrorStatus) {
   // 导航完成是兜底路径：正常应已被渲染层的骨架信号提前显示
   requestShow("nav");
   if (verifySlots_.empty()) scheduleVerifyShots();
-  if (!verifyScheduled_ && GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0)) {
+  if (!verifyScheduled_ && verify::singleShotRequested()) {
     verifyScheduled_ = true;
-    char p[MAX_PATH]{};
-    GetEnvironmentVariableA("MATE_VERIFY_SHOT", p, MAX_PATH);
-    verifyShotPath_ = utf8ToWide(p);
+    verifyShotPath_ = verify::singleShotPath();
     SetTimer(hwnd_, IDT_VERIFY_CAPTURE, 3500, nullptr);
   }
 }
@@ -965,7 +781,7 @@ bool WebViewHost::handleVerifyTimer(UINT_PTR timerId) {
       KillTimer(hwnd_, IDT_VERIFY_CAPTURE + i);
       logLine("[verify] shot " + std::to_string(i) + " +" +
               std::to_string(nowMs() - bootStartMs()) + "ms");
-      captureTo(verifySlots_[i].first);
+      verify::captureTo(webview_.get(), verifySlots_[i].first, quitHandler_);
       return true;
     }
   }
@@ -994,11 +810,10 @@ bool WebViewHost::handleVerifyTimer(UINT_PTR timerId) {
 void WebViewHost::runVerifyCapture() {
   if (!webview_) return;
   if (verifyShotPath_.empty()) {
-    char p[MAX_PATH]{};
-    GetEnvironmentVariableA("MATE_VERIFY_SHOT", p, MAX_PATH);
-    if (p[0]) verifyShotPath_ = utf8ToWide(p);
+    const std::wstring p = verify::singleShotPath();
+    if (!p.empty()) verifyShotPath_ = p;
   }
-  captureTo(verifyShotPath_);
+  verify::captureTo(webview_.get(), verifyShotPath_, quitHandler_);
 }
 
 // MATE_VERIFY_SHOTS="D:\a.png@0;D:\b.png@450"：相对导航完成的偏移，逐个抓图。
@@ -1006,49 +821,11 @@ void WebViewHost::runVerifyCapture() {
 void WebViewHost::scheduleVerifyShots() {
   std::string spec = envStr("MATE_VERIFY_SHOTS");
   if (spec.empty() || verifySlots_.size()) return;
-  std::vector<std::pair<std::wstring, uint32_t>> slots;
-  size_t pos = 0;
-  while (pos <= spec.size() && slots.size() < 4) {
-    size_t semi = spec.find(';', pos);
-    std::string item = spec.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
-    size_t at = item.rfind('@');
-    if (at != std::string::npos && at > 0) {
-      std::string path = item.substr(0, at);
-      long delay = std::strtol(item.c_str() + at + 1, nullptr, 10);
-      if (!path.empty() && delay >= 0) slots.emplace_back(utf8ToWide(path), (uint32_t)delay);
-    }
-    if (semi == std::string::npos) break;
-    pos = semi + 1;
-  }
-  verifySlots_ = std::move(slots);
-  // 重建后的一轮取证另存一份（path_rN.png），避免覆盖故障前的首屏帧
-  if (policy_.rebuilds > 0) {
-    const std::wstring suffix = L"_r" + std::to_wstring(policy_.rebuilds);
-    for (auto& slot : verifySlots_) {
-      const size_t dot = slot.first.rfind(L'.');
-      if (dot == std::wstring::npos) slot.first += suffix;
-      else slot.first = slot.first.substr(0, dot) + suffix + slot.first.substr(dot);
-    }
-  }
+  verifySlots_ = verify::parseShotSpec(policy_.rebuilds);
   for (size_t i = 0; i < verifySlots_.size(); ++i) {
     SetTimer(hwnd_, IDT_VERIFY_CAPTURE + i, verifySlots_[i].second ? verifySlots_[i].second : 1, nullptr);
   }
   logLine("[verify] scheduled " + std::to_string(verifySlots_.size()) + " shot(s)");
-}
-
-void WebViewHost::captureTo(const std::wstring& path) {
-  if (!webview_ || path.empty()) return;
-  IStream* st = nullptr;
-  HRESULT hr = SHCreateStreamOnFileW(path.c_str(), STGM_CREATE | STGM_READWRITE | STGM_SHARE_DENY_NONE, &st);
-  logLine("[verify] SHCreateStreamOnFile hr=" + std::to_string(hr));
-  if (FAILED(hr) || !st) {
-    logLine("[verify] cannot create shot stream");
-    if (std::getenv("MATE_VERIFY_EXIT") && quitHandler_) quitHandler_();
-    return;
-  }
-  webview_->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st,
-                          new CaptureDone(path, quitHandler_, webview_.get()));
-  st->Release();
 }
 
 } // namespace mt

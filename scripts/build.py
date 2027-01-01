@@ -57,6 +57,7 @@ LAYER_SOURCES = {
         os.path.join(ROOT, "src", "host", "media_manager.cpp"),
         os.path.join(ROOT, "src", "host", "native_helper.cpp"),
         os.path.join(ROOT, "src", "host", "webview_host.cpp"),
+        os.path.join(ROOT, "src", "host", "verify_hooks.cpp"),
     ],
     "bridge": [
         os.path.join(ROOT, "src", "bridge", "bridge.cpp"),

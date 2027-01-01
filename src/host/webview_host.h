@@ -88,8 +88,6 @@ class WebViewHost {
   void notifyRecoveryUi();
 
   void runVerifyCapture();
-  // 抓取 WebView 内容到指定路径（不受窗口遮挡影响，用于首屏取证）
-  void captureTo(const std::wstring& path);
   // MATE_VERIFY_SHOTS="path@0;path@450"：相对导航完成的多时间点抓图，最多 4 个
   void scheduleVerifyShots();
   // 首次显示：多处触发（骨架信号 / 导航完成 / 超时兜底），只有第一次生效
