@@ -123,6 +123,39 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
       }
     }
 
+    // 通用点击探针（仅测试用）：MATE_VERIFY_UI_CLICK="#btn-search" → 在本帧快照脚本里真实点击该元素，
+    // 打开的状态由 DOM 报告的 search 等字段读回。只接受 #id 形式（≤48 字符），同样只对 dom0 执行。
+    const std::string uiClick = envStr("MATE_VERIFY_UI_CLICK");
+    if (!uiClick.empty() && out_.find(L"dom0") != std::wstring::npos) {
+      bool ok = uiClick.size() <= 48 && uiClick[0] == '#';
+      for (char c : uiClick) if (!isalnum((static_cast<unsigned char>(c))) && c != '#' && c != '-' && c != '_') ok = false;
+      if (ok) {
+        probeJs += L"try { const el = document.querySelector(\"" + utf8ToWide(uiClick) +
+                   L"\"); if (el) el.click(); } catch (e) {}\n        ";
+        logLine("[verify] ui click scheduled: " + uiClick);
+      }
+    }
+
+    // 输入探针（仅测试用）：MATE_VERIFY_UI_TYPE="#search-input=windows" → 对该 #id 元素设 value 并派发 input 事件。
+    // 只接受 "#id=文本"，文本 ≤ 32 字符且仅 ASCII 可打印（getenv 走 ANSI 代码页，非 ASCII 会乱）；同样只对 dom0 执行。
+    const std::string uiType = envStr("MATE_VERIFY_UI_TYPE");
+    const size_t eqT = uiType.find('=');
+    if (eqT != std::string::npos && out_.find(L"dom0") != std::wstring::npos) {
+      const std::string selT = uiType.substr(0, eqT);
+      const std::string textT = uiType.substr(eqT + 1);
+      bool ok = !textT.empty() && !selT.empty() && selT[0] == '#' && selT.size() <= 48 && textT.size() <= 32;
+      for (char c : selT) if (!isalnum((static_cast<unsigned char>(c))) && c != '#' && c != '-' && c != '_') ok = false;
+      for (char c : textT) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u > 0x7e || c == '"' || c == '\\') ok = false;
+      }
+      if (ok) {
+        probeJs += L"try { const el = document.querySelector(\"" + utf8ToWide(selT) + L"\"); if (el) { el.value = \"" +
+                   utf8ToWide(textT) + L"\"; el.dispatchEvent(new Event(\"input\", { bubbles: true })); } } catch (e) {}\n        ";
+        logLine("[verify] ui type scheduled: " + selT + " <- " + textT);
+      }
+    }
+
     const std::wstring script = std::wstring(LR"JS((function() {
       try {
         const imgs = Array.from(document.querySelectorAll('img'));
@@ -176,6 +209,16 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
               coverLoaded: !!(cover && cover.complete && cover.naturalWidth > 0),
               progressWidth: fill ? Math.round(fill.getBoundingClientRect().width * 100) / 100 : -1,
               btns: { prev: btn('music-prev'), play: btn('music-play'), next: btn('music-next') }
+            };
+          })(),
+          // 搜索面板状态（MATE_VERIFY_UI_CLICK=#btn-search 打开后读取）：是否打开 / 结果行数 / 快捷入口数 / 焦点元素
+          search: (function() {
+            const pop = document.getElementById('search-pop');
+            return {
+              open: pop ? !pop.hidden : null,
+              items: document.querySelectorAll('#search-pop .search-item').length,
+              quick: document.querySelectorAll('#search-pop .search-quick').length,
+              focus: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : ''
             };
           })()
         });
