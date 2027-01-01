@@ -51,7 +51,12 @@ def main():
         nonlocal fail
         ui = (report or {}).get("ui")
         ok = bool(ui) and cond(ui, (report or {}).get("toast") or "")
-        print("%s kernel.%s %s%s" % ("OK  " if ok else "FAIL", name, ui if ui else why, ""))
+        # 摘要打印：排序字段只留前 3 项（全量数组刷屏，断言用的原始值在 build/kernel_test/*_dom0.png.json）
+        shown = dict(ui) if ui else why
+        for k in ("dockOrder", "folderOrder"):
+            if isinstance(shown, dict) and shown.get(k):
+                shown[k] = shown[k][:3] + ["…%d 项" % len(ui[k])]
+        print("%s kernel.%s %s" % ("OK  " if ok else "FAIL", name, shown))
         fail += 0 if ok else 1
 
     try:
@@ -72,6 +77,19 @@ def main():
         r, why = capture(ud, "menu_card", {"MATE_VERIFY_UI_CTX": "#home-row [data-tv-menu]"})
         check("menu-card", r, why, lambda ui, t: ui.get("menuOpen") is True and int(ui.get("menuItems") or 0) >= 2
               and "删除卡片" in (ui.get("menuLabels") or ""))
+        # 5) 整理态下 Dock 内拖拽排序：0 号项拖到 2 号项中心（指针序列探针驱动 startDrag→moveDrag→finishDrag）。
+        #    断言相对顺序而非绝对路径（appsData.dock 随本机安装变化）：占位让位后新序应为 [旧1, 旧2, 旧0, ...]。
+        #    Dock 不足 3 项时跳过（环境不具备，不算失败）。
+        pre_r, pre_why = capture(ud, "dock_pre", {"MATE_VERIFY_UI_CLICK": "#set-organize"})
+        pre = (pre_r or {}).get("ui", {}).get("dockOrder") or []
+        if len(pre) < 3:
+            print("SKIP kernel.dock-drag dock 项不足 3 个（%d），环境不具备" % len(pre))
+        else:
+            r, why = capture(ud, "dock_drag", {"MATE_VERIFY_UI_CLICK": "#set-organize",
+                             "MATE_VERIFY_UI_DRAG": "#dock-freq [data-path]@0>#dock-freq [data-path]@2"})
+            post = (r or {}).get("ui", {}).get("dockOrder") or []
+            check("dock-drag", r, why, lambda ui, t: len(post) == len(pre) and post[0] == pre[1]
+                  and post[1] == pre[2] and post[2] == pre[0])
         print("SUMMARY kernel_failures=%d" % fail)
         return 0 if fail == 0 else 1
     finally:

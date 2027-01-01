@@ -124,24 +124,43 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
     }
 
     // 通用 UI 探针（仅测试用）：只对文件名含 dom0 的快照执行，选择器只接受 "#id" 或 "#id [attr]"（单个 ≤48 字符），
-    // 多个目标用 ';' 分隔、按书写顺序在同一段脚本里执行，执行后的状态由 DOM 报告的 search / ui 字段读回。
+    // 后缀 "@n" 取 querySelectorAll 第 n 个匹配（0 起，≤2 位数字）；多个目标用 ';' 分隔、按书写顺序在同一段脚本里执行，
+    // 执行后的状态由 DOM 报告的 search / ui 字段读回。
     //   MATE_VERIFY_UI_CLICK="#set-organize;#ob-done"   -> 依次 el.click()（进入整理 → 完成）
     //   MATE_VERIFY_UI_CTX="#home-row [data-tv-menu]"   -> 依次派发 contextmenu（右键菜单 / 长按菜单路径）
+    //   MATE_VERIFY_UI_DRAG="#a>#b"                     -> 指针序列（down@a → 6 步 move → up@b）驱动真实拖拽路径
     // 任一目标不合法则整个探针不执行（不猜意图，也不记 scheduled）。
     const auto isNameChar = [](char c) {
       const unsigned char u = static_cast<unsigned char>(c);
       return std::isalnum(u) != 0 || c == '-' || c == '_';
     };
-    const auto validSel = [&](const std::string& s) {
+    // 解析 "#id [attr]@n" → (基础选择器, 索引-1)；语法外一律 false
+    const auto parseSel = [&](const std::string& s, std::string& base, long& idx) {
+      base.clear(); idx = -1;
       if (s.size() < 2 || s.size() > 48 || s[0] != '#') return false;
       size_t i = 1;
       while (i < s.size() && isNameChar(s[i])) ++i;
       if (i == 1) return false;                                             // id 名不能为空
-      if (i == s.size()) return true;                                       // "#id"
-      if (s[i++] != ' ' || i >= s.size() || s[i++] != '[') return false;    // 之后只允许 " [attr]"
-      const size_t start = i;
-      while (i < s.size() && isNameChar(s[i])) ++i;
-      return i > start && i + 1 == s.size() && s[i] == ']';                 // 属性名非空且以 ']' 结尾
+      if (i < s.size() && s[i] == ' ') {                                    // 可选 " [attr]"
+        if (++i >= s.size() || s[i++] != '[') return false;
+        const size_t start = i;
+        while (i < s.size() && isNameChar(s[i])) ++i;
+        if (!(i > start && i < s.size() && s[i] == ']')) return false;      // 属性名非空且以 ']' 收尾
+        ++i;
+      }
+      if (i < s.size()) {                                                   // 可选 "@n"
+        if (s[i] != '@' || i + 1 >= s.size()) return false;
+        const size_t d0 = ++i;
+        while (i < s.size() && isdigit(static_cast<unsigned char>(s[i]))) ++i;
+        if (i != s.size() || i - d0 == 0 || i - d0 > 2) return false;       // 1~2 位数字收尾
+        idx = atol(s.c_str() + d0);
+      }
+      base = s.substr(0, s.find('@'));
+      return true;
+    };
+    const auto resolveJs = [](const std::string& base, long idx) -> std::wstring {
+      if (idx < 0) return L"document.querySelector(\"" + utf8ToWide(base) + L"\")";
+      return L"document.querySelectorAll(\"" + utf8ToWide(base) + L"\")[" + std::to_wstring(idx) + L"]";
     };
     const auto injectUi = [&](const char* envName, const char* what, const std::wstring& act) {
       const std::string spec = envStr(envName);
@@ -154,16 +173,44 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
         if (semi == std::string::npos) break;
         pos = semi + 1;
       }
-      for (const auto& s : sels) if (!validSel(s)) return;
+      std::vector<std::pair<std::string, long>> parsed;
       for (const auto& s : sels) {
-        probeJs += L"try { const el = document.querySelector(\"" + utf8ToWide(s) + L"\"); if (el) { " + act +
+        std::string base; long idx;
+        if (!parseSel(s, base, idx)) return;
+        parsed.emplace_back(base, idx);
+      }
+      for (const auto& [base, idx] : parsed) {
+        probeJs += L"try { const el = " + resolveJs(base, idx) + L"; if (el) { " + act +
                    L" } } catch (e) {}\n        ";
-        logLine(std::string("[verify] ui ") + what + " scheduled: " + s);
+        logLine("[verify] ui " + std::string(what) + " scheduled: " + base +
+                (idx >= 0 ? "@" + std::to_string(idx) : ""));
       }
     };
     injectUi("MATE_VERIFY_UI_CLICK", "click", L"el.click();");
     injectUi("MATE_VERIFY_UI_CTX", "ctx",
              L"el.dispatchEvent(new MouseEvent(\"contextmenu\", { bubbles: true, cancelable: true, clientX: 120, clientY: 600 }));");
+
+    // 拖拽探针（仅测试用）：MATE_VERIFY_UI_DRAG="#src>#dst" → 在源元素中心 pointerdown，6 步 pointermove 插值，
+    // pointerup 落在目标中心向右偏移 30% 宽度处（app.js 按 x>cx 判前后，正好落中心是平分边界，右偏避开）。
+    const std::string uiDrag = envStr("MATE_VERIFY_UI_DRAG");
+    if (!uiDrag.empty() && out_.find(L"dom0") != std::wstring::npos) {
+      const size_t gt = uiDrag.find('>');
+      std::string baseS, baseD; long idxS = -1, idxD = -1;
+      if (gt != std::string::npos && parseSel(uiDrag.substr(0, gt), baseS, idxS) &&
+          parseSel(uiDrag.substr(gt + 1), baseD, idxD)) {
+        probeJs += L"try { const s = " + resolveJs(baseS, idxS) + L", t = " + resolveJs(baseD, idxD) +
+                   L"; if (s && t) { const r1 = s.getBoundingClientRect(), r2 = t.getBoundingClientRect();"
+                   L" const x1 = r1.left + r1.width / 2, y1 = r1.top + r1.height / 2, x2 = r2.left + r2.width / 2, y2 = r2.top + r2.height / 2;"
+                   L" const tx = x2 + r2.width * 0.3;"  // 落点 = 目标中心右偏 30% 宽度；finishDrag 只读占位位置，最后一次 move 必须已越过 cx
+                   L" const o = (x, y) => ({ bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true });"
+                   L" s.dispatchEvent(new PointerEvent(\"pointerdown\", o(x1, y1)));"
+                   L" for (let i = 1; i <= 6; i++) document.dispatchEvent(new PointerEvent(\"pointermove\", o(x1 + (tx - x1) * i / 6, y1 + (y2 - y1) * i / 6)));"
+                   L" document.dispatchEvent(new PointerEvent(\"pointerup\", o(tx, y2)));"
+                   L" } } catch (e) {}\n        ";
+        logLine("[verify] ui drag scheduled: " + baseS + (idxS >= 0 ? "@" + std::to_string(idxS) : "") + " -> " +
+                baseD + (idxD >= 0 ? "@" + std::to_string(idxD) : ""));
+      }
+    }
 
     // 输入探针（仅测试用）：MATE_VERIFY_UI_TYPE="#search-input=windows" → 对该 #id 元素设 value 并派发 input 事件。
     // 只接受 "#id=文本"，文本 ≤ 32 字符且仅 ASCII 可打印（getenv 走 ANSI 代码页，非 ASCII 会乱）；同样只对 dom0 执行。
@@ -261,7 +308,10 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
               menuOpen: !!menu,
               menuItems: menu ? menu.querySelectorAll('.menu-item').length : 0,
               menuTitle: title ? (title.textContent || '').trim() : '',
-              menuLabels: menu ? Array.from(menu.querySelectorAll('.menu-item .menu-label')).map((n) => n.textContent).join('|') : ''
+              menuLabels: menu ? Array.from(menu.querySelectorAll('.menu-item .menu-label')).map((n) => n.textContent).join('|') : '',
+              // 拖拽排序验收：可排序分区的当前顺序（app.js finishDrag 保存并重建后的结果）
+              dockOrder: Array.from(document.querySelectorAll('[data-sort-zone="dock"] [data-path]')).map((n) => n.dataset.path),
+              folderOrder: Array.from(document.querySelectorAll('[data-sort-zone="folder"] [data-path]')).map((n) => n.dataset.path)
             };
           })()
         });
