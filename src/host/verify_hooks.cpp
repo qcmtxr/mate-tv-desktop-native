@@ -203,6 +203,10 @@ bool singleShotRequested() {
   return GetEnvironmentVariableA("MATE_VERIFY_SHOT", nullptr, 0) != 0;
 }
 
+bool requested() {
+  return singleShotRequested() || !envStr("MATE_VERIFY_SHOTS").empty();
+}
+
 std::wstring singleShotPath() {
   char p[MAX_PATH]{};
   GetEnvironmentVariableA("MATE_VERIFY_SHOT", p, MAX_PATH);

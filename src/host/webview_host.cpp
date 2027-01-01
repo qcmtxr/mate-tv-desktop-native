@@ -83,7 +83,7 @@ class EnvOptions : public ICoreWebView2EnvironmentOptions, public ICoreWebView2E
     char b[8]{};
     std::wstring args = L"--force-device-scale-factor=1";
     args += kLocalOnlyProxyArgs;
-    if (verify::singleShotRequested()) {
+    if (verify::requested()) {
       args += L" --disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling"
               L" --disable-backgrounding-occluded-windows";
     }

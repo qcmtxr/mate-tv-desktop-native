@@ -10,8 +10,11 @@
 
 namespace mt {
 namespace verify {
-// MATE_VERIFY_SHOT 是否设置（单帧模式；同时决定是否关闭 WebView2 的遮挡降频）
+// MATE_VERIFY_SHOT 是否设置（单帧模式）
 bool singleShotRequested();
+// 任一视觉验证抓帧模式被请求（MATE_VERIFY_SHOT 或 MATE_VERIFY_SHOTS）：
+// 用于关闭 WebView2 的遮挡降频 / 后台节流，让抓帧时机不受窗口是否被遮挡影响
+bool requested();
 // MATE_VERIFY_SHOT 的路径（UTF-8 环境变量 → 宽字符）；未设置为空串
 std::wstring singleShotPath();
 // MATE_VERIFY_SHOTS="path@0;path@450" -> [(路径, 相对导航完成的偏移 ms)]，最多 4 个；
