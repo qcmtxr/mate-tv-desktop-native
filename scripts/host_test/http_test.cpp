@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 using namespace mt;
@@ -53,11 +54,16 @@ int main() {
       if (!pass) fail++;
     }
 
-    // 2) 重定向：显式跟随（releases/latest 会 302 到具体 tag），最终必须拿到 200 正文
+    // 2) 重定向：显式跟随（302 → 具体页面），最终必须拿到 200 正文。
+    //    URL 由驱动注入（host_test.py 起本地 127.0.0.1 的 302 服务：离线可跑，不受第三方站点可达性影响）；
+    //    未注入时回退到 github.com releases/latest。
     {
+      const char* injected = std::getenv("MATE_HTTP_TEST_REDIRECT_URL");
+      const std::string url8 = (injected && *injected)
+          ? std::string(injected) : std::string("https://github.com/qcmtxr/mate-tv-desktop/releases/latest");
+      const std::wstring url(url8.begin(), url8.end());
       Result r;
-      bool ok = fetch(sm, L"https://github.com/qcmtxr/mate-tv-desktop/releases/latest", ua, 8000,
-                      512 * 1024, 20000, r);
+      bool ok = fetch(sm, url.c_str(), ua, 8000, 512 * 1024, 20000, r);
       bool pass = ok && r.reply.status == 200 && r.reply.body.size() > 1000;
       printf("%s http.redirectFollow status=%d bytes=%zu %llums\n", pass ? "OK" : "FAIL", r.reply.status,
              r.reply.body.size(), (unsigned long long)r.elapsedMs);
