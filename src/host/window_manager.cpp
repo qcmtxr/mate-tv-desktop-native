@@ -28,15 +28,24 @@ std::string canonLower(const std::string& p) {
   return wideToUtf8(w);
 }
 
+std::string exeStem(const std::string& canonPath) {
+  const size_t slash = canonPath.find_last_of('\\');
+  std::string name = slash == std::string::npos ? canonPath : canonPath.substr(slash + 1);
+  if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
+  return name;
+}
+
 struct WinEnumCtx {
   std::string wanted;
+  bool relaxed = false;  // false=exe 精确匹配；true=同目录子树内同前缀的其它 exe（启动器桩 / 版本目录）
+  bool hidden = false;   // false=只找可见窗口；true=只找已隐藏窗口（挂后台到托盘）
   HWND best = nullptr, first = nullptr;
   long long bestArea = 0;
 };
 
 BOOL CALLBACK enumWindowsCb(HWND h, LPARAM lp) {
   auto* ctx = (WinEnumCtx*)lp;
-  if (!IsWindowVisible(h)) return TRUE;
+  if ((IsWindowVisible(h) != 0) == ctx->hidden) return TRUE;
   if (GetWindow(h, GW_OWNER)) return TRUE;
   wchar_t cls[256]{}; GetClassNameW(h, cls, 255);
   std::wstring c = toLowerW(cls);
@@ -48,7 +57,21 @@ BOOL CALLBACK enumWindowsCb(HWND h, LPARAM lp) {
   if (shellClasses.count(c)) return TRUE;
   if (c == L"matetvdesktopwnd") return TRUE;
   std::string exe = processImageOf(h);
-  if (exe.empty() || canonLower(exe) != ctx->wanted) return TRUE;
+  if (exe.empty()) return TRUE;
+  const std::string canon = canonLower(exe);
+  if (!ctx->relaxed) {
+    if (canon != ctx->wanted) return TRUE;
+  } else {
+    // 启动器桩兜底：快捷方式目标 exe 只负责拉起（如 WorkBuddy.lnk → WorkBuddy.exe →
+    // versions\<ver>\WorkBuddy-app.exe），真正承载窗口的是同目录子树内同前缀的另一个 exe。
+    // 必须与目标不同名（精确匹配已由 relax=false 那一轮负责），并排除盘符根。
+    const size_t cut = ctx->wanted.find_last_of('\\');
+    if (cut == std::string::npos || cut < 3 || canon == ctx->wanted) return TRUE;
+    const std::string dir = ctx->wanted.substr(0, cut + 1);
+    const std::string stem = exeStem(ctx->wanted);
+    if (canon.compare(0, dir.size(), dir) != 0) return TRUE;
+    if (exeStem(canon).compare(0, stem.size(), stem) != 0) return TRUE;
+  }
   WINDOWPLACEMENT wp{}; wp.length = sizeof(wp);
   long long area = 0;
   if (GetWindowPlacement(h, &wp)) {
@@ -172,9 +195,15 @@ int WindowManager::workAreaHeight() const {
 
 bool WindowManager::activateRunningWindow(const std::string& exePath) {
   if (exePath.size() < 4 || exePath.substr(exePath.size() - 4) != ".exe") return false;
-  WinEnumCtx ctx{canonLower(exePath), nullptr, nullptr, 0};
-  EnumWindows(enumWindowsCb, (LPARAM)&ctx);
-  HWND hit = ctx.best ? ctx.best : ctx.first;
+  const std::string wanted = canonLower(exePath);
+  auto findHit = [&wanted](bool relaxed, bool hidden) {
+    WinEnumCtx ctx{wanted, relaxed, hidden, nullptr, nullptr, 0};
+    EnumWindows(enumWindowsCb, (LPARAM)&ctx);
+    return ctx.best ? ctx.best : ctx.first;
+  };
+  HWND hit = findHit(false, false);
+  if (!hit) hit = findHit(true, false);  // 启动器桩：同目录子树同前缀的其它 exe（最小化态）
+  if (!hit) hit = findHit(true, true);   // 同一映射，但窗口已被隐藏到托盘
   if (!hit) return false;
 
   HWND fg0 = GetForegroundWindow();
@@ -184,6 +213,7 @@ bool WindowManager::activateRunningWindow(const std::string& exePath) {
   auto attach = [](DWORD a, DWORD b) { return (a && b && a != b) ? AttachThreadInput(a, b, TRUE) : FALSE; };
   bool a1 = attach(curTid, fgTid), a2 = attach(curTid, hitTid);
   if (IsIconic(hit)) ShowWindow(hit, SW_RESTORE);
+  else if (!IsWindowVisible(hit)) ShowWindow(hit, SW_SHOW);
   BringWindowToTop(hit);
   SetForegroundWindow(hit);
   SetFocus(hit);

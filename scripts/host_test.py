@@ -13,6 +13,7 @@ BUILD = os.path.join(ROOT, "build")
 OUT = os.path.join(BUILD, "host_test")
 OBJ = os.path.join(BUILD, "obj", "host", "native_helper.o")
 OBJ_SYS = os.path.join(BUILD, "obj", "host", "system_manager.o")
+OBJ_WIN = os.path.join(BUILD, "obj", "host", "window_manager.o")
 
 
 def gxx():
@@ -65,6 +66,7 @@ def main():
     test = os.path.join(OUT, "helper_restart_test.exe")
     http_test = os.path.join(OUT, "http_test.exe")
     recovery_test = os.path.join(OUT, "recovery_test.exe")
+    win_activate_test = os.path.join(OUT, "window_activate_test.exe")
     steps = [
         [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "helper_stub.cpp"), "-o", stub, "-static"],
         [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "helper_restart_test.cpp"), OBJ,
@@ -75,6 +77,9 @@ def main():
         # 故障恢复策略是纯头文件逻辑，不需要链接产品目标文件
         [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "recovery_test.cpp"),
          "-o", recovery_test, "-static"],
+        # 窗口激活回归（挂后台的已运行应用再次点击图标）：直连产品窗口管理实现 window_manager.o
+        [gxx(), *common, os.path.join(ROOT, "scripts", "host_test", "window_activate_test.cpp"), OBJ_WIN,
+         "-o", win_activate_test, "-static", "-luser32", "-ldwmapi", "-lshell32", "-lgdi32", "-ladvapi32"],
     ]
     for cmd in steps:
         r = subprocess.run(cmd, cwd=ROOT)
@@ -105,7 +110,15 @@ def main():
     print(q.stdout or "", end="")
     if q.stderr:
         print(q.stderr, file=sys.stderr)
-    return q.returncode
+    if q.returncode != 0:
+        return q.returncode
+    # 窗口激活回归（真实拉起 winver 夹具窗口，需交互桌面）
+    w = subprocess.run([win_activate_test], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=60)
+    print(w.stdout or "", end="")
+    if w.stderr:
+        print(w.stderr, file=sys.stderr)
+    return w.returncode
 
 
 if __name__ == "__main__":
