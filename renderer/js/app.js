@@ -1668,7 +1668,7 @@ function openHomeCardMenu(card, e) {
   if (type === 'music') {
     const m = currentMusicApp();
     items.push(
-      { label: m ? `打开 ${m.name}` : '打开 Windows 音乐库', ico: 'play', fn: openMusicHome },
+      { label: m ? `打开 ${m.name}` : '打开 Windows 音乐库', ico: 'play', fn: () => musicMod.openMusicHome() },
       { label: '更换音乐应用…', ico: 'view_grid', fn: () => openDrawer('music'), children: musicAppMenuChildren },
     );
     if (musicApps && musicApps.length) items.push({ label: '恢复自动匹配', ico: 'refresh', fn: clearMusicApp });

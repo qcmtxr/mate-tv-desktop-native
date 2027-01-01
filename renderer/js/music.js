@@ -477,5 +477,5 @@ export function createMusic(deps) {
   });
   window.desktop.getMediaState().then((s) => { if (s && s.has && !media.has) { media = s; renderMusicCard(); } }).catch(() => {});
 
-  return { card: musicCard, render: renderMusicCard, setLyricsEnabled, mediaActive, sendMediaCommand };
+  return { card: musicCard, render: renderMusicCard, setLyricsEnabled, mediaActive, sendMediaCommand, openMusicHome };
 }
