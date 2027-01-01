@@ -22,6 +22,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def default_gcc_bin():
     if len(sys.argv) > 1 and sys.argv[1] == "--compiler":
+        if len(sys.argv) < 3 or not sys.argv[2]:
+            sys.exit("usage: build.py --compiler <mingw64/bin dir>")
         return sys.argv[2]
     cand = os.path.normpath(os.path.join(ROOT, "..", ".toolchain", "mingw64", "bin"))
     if os.path.exists(os.path.join(cand, "g++.exe")):
@@ -135,7 +137,7 @@ run([
     "-o", exe_path, "-mwindows",
     "-luser32", "-lole32", "-loleaut32", "-luuid", "-lshlwapi", "-lshell32", "-ladvapi32",
     "-lgdi32", "-ldwmapi", "-lbcrypt", "-lwinhttp", "-lm", "-lpthread", "-loleaut32",
-    "-static", "-Wl,--allow-multiple-definition",
+    "-static",
 ])
 
 # 5. Stage runtime files into bin/
