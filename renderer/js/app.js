@@ -11,6 +11,7 @@ import { createSettings } from './settings.js';
 import { createControlCenter } from './control-center.js';
 import { createSearch } from './search.js';
 import { createMenu } from './menu.js';
+import { createOrganize } from './organize.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -21,6 +22,8 @@ const musicMod = createMusic({ $, icon, icons: () => icons, currentMusicApp, lau
 // TV 菜单子系统（./menu.js）：不注册监听、只提供机制；controlCenter/searchMod 是后段 const，经 getter 惰性注入
 const menuMod = createMenu({ $, icon, stageScale, closeDrawer, showBlankMenu,
   panels: { get controlCenter() { return controlCenter; }, get searchMod() { return searchMod; } } });
+// 整理模式 + 拖拽引擎（./organize.js）：不注册监听、只提供机制；创建必须晚于 SORT_ZONES（const，工厂期解构）
+// 其 set 侧写本文件 let 状态，整表注入
 // 官方图标注入（HarmonyOSIcons.sketch 提取）
 function applyIcons() {
   const set = (sel, n) => { const el = $(sel); if (el) el.innerHTML = icon(n); };
@@ -58,32 +61,18 @@ const LONG_MS = 800;      // 官方拖拽阈值
 const PRESS_TOL = 10;     // 长按判定前允许的抖动
 const DRAG_TOL = 8;       // 整理态下进入拖拽的位移
 
-let organizing = false;   // 整理模式（TV 编辑页面）
+// 整理状态（organizing/dragSess/lastDragTs）与拖拽引擎已拆到 ./organize.js（organizeMod）
 let press = null;         // 当前按压会话（指针 OK 键）
-let dragSess = null;      // 拖拽会话
 let keyHold = null;       // 键盘确认键长按
-let lastDragTs = 0;       // 拖拽结束后短暂屏蔽切页手势
-// ---------- 整理模式（TV 编辑页面） ----------
-function enterOrganize(quiet = false) {
-  if (organizing) return;
-  // 进入整理态时丢弃进行中的切页手势：否则松手后还会翻页，场景也可能停在半路
+
+// 进入整理态前丢弃进行中的切页手势（原 enterOrganize 内联逻辑；drag 是本文件 let，须在此赋值）
+function discardSwipe() {
   if (drag) {
     const s = drag.scene; drag = null;
     if (s) { s.classList.add('swipe-settle'); s.style.transform = ''; setTimeout(() => s.classList.remove('swipe-settle'), 460); }
   }
-  organizing = true;
-  document.body.classList.add('organizing');
-  $('#organize-bar').hidden = false;
-  if (!quiet) toast('整理桌面 · 拖动图标调整位置，松开自动保存');
 }
-function exitOrganize(quiet = false) {
-  if (!organizing) return;
-  organizing = false;
-  document.body.classList.remove('organizing');
-  $('#organize-bar').hidden = true;
-  menuMod.closeMenu();
-  if (!quiet) toast('桌面布局已保存');
-}
+// ---------- 整理模式（TV 编辑页面） ----------
 async function restoreAllCards() {
   homeLayout = cloneDefaultLayout();
   applyTimeWeather(true);
@@ -129,8 +118,8 @@ function wallpaperMenuChildren() {
 // 桌面空白菜单：只留四项高频入口；添加卡片 / Dock / 拓展屏分别由整理工具条、设置与页码栏「+」进入
 function showBlankMenu(x, y) {
   const items = [
-    { label: organizing ? '完成整理' : '整理桌面', ico: organizing ? 'allread' : 'more',
-      fn: () => organizing ? exitOrganize() : enterOrganize() },
+    { label: organizeMod.isOrganizing() ? '完成整理' : '整理桌面', ico: organizeMod.isOrganizing() ? 'allread' : 'more',
+      fn: () => organizeMod.isOrganizing() ? organizeMod.exitOrganize() : organizeMod.enterOrganize() },
     { label: '更换壁纸…', ico: 'folder', fn: () => window.desktop.pickWallpaper(), children: wallpaperMenuChildren },
     { label: 'MateTV 设置', ico: 'settings', fn: () => settings.open() },
   ];
@@ -156,120 +145,10 @@ const SORT_ZONES = {
     set(a) { const p = currentExt(); if (p) { p.apps = a; savePages(); } } },
 };
 function rebuildDesktop() { buildDock(); buildHome(); if (currentExt()) renderExt(); }
+const organizeMod = createOrganize({ $, toast, closeMenu: menuMod.closeMenu, guardClick: menuMod.guardClick,
+  rebuildDesktop, stageScale, zones: SORT_ZONES, zoneTitle, discardSwipe });
 function stageScale() {
   return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--s')) || 1;
-}
-function startDrag(el, ev) {
-  if (!el || !el.dataset.path || dragSess) return;
-  const r = el.getBoundingClientRect();
-  const s = stageScale();
-  // 必须在把 ghost 挪到 body 之前取：挪走后 el 已不在 [data-sort-zone] 里，closest() 只会得到 null
-  const srcZone = el.closest('[data-sort-zone]')?.dataset.sortZone || null;
-  const prevStyle = el.getAttribute('style'); // 无图标的 Dock 项靠内联 background 兜底，不能直接清空
-  const ph = document.createElement('div');
-  ph.className = 'sort-placeholder';
-  ph.style.width = (r.width / s) + 'px';   // 舞台内 CSS px 需反缩放
-  ph.style.height = (r.height / s) + 'px';
-  el.parentNode.insertBefore(ph, el);
-  // ghost 提到 body（不受舞台 zoom 影响），并固化内部图标尺寸
-  // 记录 .tile 原来的内联尺寸；离开 zoom 舞台期间会把像素尺寸写进 style，
-  // 拖拽结束必须还原，否则回到缩放舞台后每次 ×--s 累积放大（图标越拖越大）
-  const tileStyles = [...el.querySelectorAll('.tile')].map(t => {
-    const tr = t.getBoundingClientRect();
-    return { t, w: tr.width, h: tr.height, prevW: t.style.width, prevH: t.style.height };
-  });
-  document.body.appendChild(el);
-  for (const x of tileStyles) { x.t.style.width = x.w + 'px'; x.t.style.height = x.h + 'px'; }
-  el.classList.add('sort-dragging');
-  Object.assign(el.style, {
-    position: 'fixed', left: r.left + 'px', top: r.top + 'px',
-    width: r.width + 'px', height: r.height + 'px', zIndex: '60', margin: '0',
-  });
-  dragSess = {
-    el, ph, path: el.dataset.path,
-    srcZone, prevStyle,
-    ox: ev.clientX - r.left, oy: ev.clientY - r.top, hit: null, overPath: null, tileStyles,
-  };
-  document.body.classList.add('sorting');
-  menuMod.guardClick(el);
-  moveDrag(ev);
-}
-function placePlaceholder(zone, x, y) {
-  const d = dragSess; if (!d) return;
-  const items = [...zone.children].filter(c => c.dataset.path && c !== d.el && c !== d.ph);
-  if (!items.length) { d.overPath = null; if (d.ph.parentNode !== zone || d.ph !== zone.firstChild) zone.insertBefore(d.ph, zone.firstChild); return; }
-  let best = null, bestDist = Infinity;
-  for (const it of items) {
-    const r = it.getBoundingClientRect();
-    const dist = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
-    if (dist < bestDist) { bestDist = dist; best = it; }
-  }
-  const r = best.getBoundingClientRect();
-  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-  d.overPath = best.dataset.path || null; // 目标已满时用于“换位”：与落点处这一项交换
-  const after = Math.abs(y - cy) / Math.max(r.height, 1) > Math.abs(x - cx) / Math.max(r.width, 1) ? y > cy : x > cx;
-  let ref = after ? best.nextSibling : best;
-  if (ref === null) ref = [...zone.children].find(c => !c.dataset.path) || null; // 「添加」键恒在末尾
-  if (ref === d.ph) return;
-  if (d.ph.parentNode !== zone || d.ph.nextSibling !== ref) zone.insertBefore(d.ph, ref);
-}
-function moveDrag(ev) {
-  const d = dragSess; if (!d) return;
-  d.el.style.left = (ev.clientX - d.ox) + 'px';
-  d.el.style.top = (ev.clientY - d.oy) + 'px';
-  let hit = null;
-  for (const z of document.querySelectorAll('[data-sort-zone]')) {
-    if (!z.getClientRects().length) continue;
-    const r = z.getBoundingClientRect();
-    if (ev.clientX >= r.left - 22 && ev.clientX <= r.right + 22 && ev.clientY >= r.top - 22 && ev.clientY <= r.bottom + 22) { hit = z; break; }
-  }
-  if (!hit) return;
-  if (d.hit && d.hit !== hit) d.hit.classList.remove('sort-target');
-  d.hit = hit; hit.classList.add('sort-target');
-  placePlaceholder(hit, ev.clientX, ev.clientY);
-}
-function finishDrag() {
-  const d = dragSess; if (!d) return;
-  dragSess = null;
-  lastDragTs = performance.now();
-  d.hit?.classList.remove('sort-target');
-  document.body.classList.remove('sorting');
-  const zoneEl = d.ph.parentElement;
-  const zoneId = zoneEl?.closest('[data-sort-zone]')?.dataset.sortZone || d.srcZone;
-  d.ph.replaceWith(d.el);
-  d.el.classList.remove('sort-dragging', 'tv-pressing');
-  if (d.prevStyle) d.el.setAttribute('style', d.prevStyle); else d.el.removeAttribute('style');
-  for (const x of d.tileStyles || []) { x.t.style.width = x.prevW; x.t.style.height = x.prevH; }
-  const def = SORT_ZONES[zoneId];
-  if (!def || def.readonly) {
-    
-    rebuildDesktop(); return;
-  }
-  const order = [...(zoneEl?.querySelectorAll(':scope > [data-path]') || [])].map(x => x.dataset.path);
-  const desired = [...new Set(order)];
-  const src = d.srcZone && d.srcZone !== zoneId ? SORT_ZONES[d.srcZone] : null;
-  const srcList = src && !src.readonly ? src.get() : null;
-  let displaced = null;
-  if (def.max && desired.length > def.max) {
-    // 跨区拖入已满的区域：不做生硬拒绝，改为与落点处那一项换位（两区数量不变）
-    if (srcList && desired.length === def.max + 1) {
-      const hover = d.overPath && d.overPath !== d.path && desired.includes(d.overPath) ? d.overPath : null;
-      displaced = hover || [...desired].reverse().find(p => p !== d.path) || null;
-    }
-    if (displaced) desired.splice(desired.indexOf(displaced), 1);
-    else { const zoneName = (zoneId === 'folder' || zoneId === 'video') ? zoneTitle(zoneId) : def.label; toast(`「${zoneName}」最多 ${def.max} 个`); rebuildDesktop(); return; }
-  }
-  if (srcList) {
-    const next = srcList.filter(p => p !== d.path);
-    if (displaced) {
-      const at = srcList.indexOf(d.path);
-      next.splice(at < 0 ? next.length : Math.min(at, next.length), 0, displaced);
-    }
-    src.set(next);
-  }
-  def.set(desired);
-  rebuildDesktop();
-  toast('桌面布局已保存');
 }
 function cancelPress() {
   if (!press) return;
@@ -306,15 +185,15 @@ document.addEventListener('pointerdown', (e) => {
   const blank = !el && menuMod.isBlankTarget(e.target);
   if (!el && !blank) return;
   cancelPress();
-  press = { el, blank, x: e.clientX, y: e.clientY, fired: false, instant: !!(organizing && el), t: 0, src: e.target };
+  press = { el, blank, x: e.clientX, y: e.clientY, fired: false, instant: !!(organizeMod.isOrganizing() && el), t: 0, src: e.target };
   if (press.instant) return; // 整理态：按下即可拖，无需再等 800ms
   if (el) el.classList.add('tv-pressing');
   press.t = setTimeout(() => {
     if (!press || press.fired) return;
     press.fired = true;
     press.el?.classList.remove('tv-pressing');
-    if (press.blank) { enterOrganize(true); return; } // 空白处 → 编辑页面工具条
-    enterOrganize(true);
+    if (press.blank) { organizeMod.enterOrganize(true); return; } // 空白处 → 编辑页面工具条
+    organizeMod.enterOrganize(true);
     menuMod.fireMenu(press.el, {
       clientX: press.x, clientY: press.y, target: press.src,
       preventDefault() {}, stopPropagation() {}, synthetic: true,
@@ -322,35 +201,35 @@ document.addEventListener('pointerdown', (e) => {
   }, LONG_MS);
 }, true);
 document.addEventListener('pointermove', (e) => {
-  if (dragSess) { moveDrag(e); return; }
+  if (organizeMod.isDragging()) { organizeMod.moveDrag(e); return; }
   if (!press) return;
   const dist = Math.hypot(e.clientX - press.x, e.clientY - press.y);
   if (!press.fired && !press.instant) { if (dist > PRESS_TOL) cancelPress(); return; }
   if (press.blank) return;
-  if (dist > (press.instant ? DRAG_TOL : 12) && !dragSess) {
+  if (dist > (press.instant ? DRAG_TOL : 12) && !organizeMod.isDragging()) {
     menuMod.closeMenu();               // 官方：不松开就移动 → 选择菜单消失，开始拖拽
-    startDrag(press.el, e);
+    organizeMod.startDrag(press.el, e);
   }
 });
 for (const type of ['pointerup', 'pointercancel']) {
   document.addEventListener(type, () => {
     const p = press;
-    if (dragSess) finishDrag();
+    if (organizeMod.isDragging()) organizeMod.finishDrag();
     cancelPress();
     if (p && p.fired && p.el) menuMod.guardClick(p.el); // 长按松手后的 click 不应启动应用（按住多久都不会提前过期）
   });
 }
-addEventListener('blur', () => { if (dragSess) finishDrag(); cancelPress(); }); // 指针移出窗口兜底
+addEventListener('blur', () => { if (organizeMod.isDragging()) organizeMod.finishDrag(); cancelPress(); }); // 指针移出窗口兜底
 // 整理态下短按图标 = 选中（弹菜单，不启动应用）；点空白 = 完成整理
 document.addEventListener('click', (e) => {
   if (menuMod.blockedByClickGuard(e)) { e.preventDefault(); e.stopPropagation(); return; }
-  if (!organizing) return;
+  if (!organizeMod.isOrganizing()) return;
   if (e.target.closest?.(menuMod.PANEL_SEL)) return;
   const el = e.target.closest?.('[data-tv-menu]');
   if (el && el.__tvMenu) { e.preventDefault(); e.stopPropagation(); menuMod.fireMenu(el, menuMod.menuEvent(el)); return; }
-  if (menuMod.isBlankTarget(e.target)) exitOrganize();
+  if (menuMod.isBlankTarget(e.target)) organizeMod.exitOrganize();
 }, true);
-document.addEventListener('dragstart', (e) => { if (organizing || dragSess) e.preventDefault(); }); // 禁用原生 HTML5 拖放
+document.addEventListener('dragstart', (e) => { if (organizeMod.isOrganizing() || organizeMod.isDragging()) e.preventDefault(); }); // 禁用原生 HTML5 拖放
 
 document.addEventListener('pointerdown', (e) => {
   menuMod.setLastPointerType(e.pointerType || 'mouse');
@@ -361,7 +240,7 @@ document.addEventListener('pointerdown', (e) => {
 $('#ob-cards').addEventListener('click', () => openDrawer(currentExt() ? 'page' : 'folder'));
 $('#ob-dock').addEventListener('click', () => openDrawer('dock'));
 $('#ob-wall').addEventListener('click', () => window.desktop.pickWallpaper());
-$('#ob-done').addEventListener('click', () => exitOrganize());
+$('#ob-done').addEventListener('click', () => organizeMod.exitOrganize());
 
 // ---------- 壁纸与时钟 ----------
 loadWallpaper($('#wallpaper'));
@@ -848,7 +727,7 @@ function buildHome() {
 }
 // 文件夹卡空白处（含标题栏 / 网格空隙）点击 → 打开该区域的管理抽屉
 $('#home-row').addEventListener('click', (e) => {
-  if (organizing) return;
+  if (organizeMod.isOrganizing()) return;
   const card = e.target.closest('.home-folder');
   if (!card || e.target.closest('button')) return;
   openDrawer(card.dataset.zone === 'video' ? 'video' : 'folder');
@@ -1021,7 +900,7 @@ const drawer = createDrawer({
   getMusicApps: () => musicApps, knownPaths, folderApps, allApps, makeTile,
   clearMusicApp, setMusicApp, addAppToPage, addVideoApp,
   addDockApp, removeDockApp, addFolderApp, launchApp,
-  markOpener, openPanelFocus, closePanelFocus, isOrganizing: () => organizing,
+  markOpener, openPanelFocus, closePanelFocus, isOrganizing: () => organizeMod.isOrganizing(),
 });
 function buildDrawer() { return drawer.build(); }
 function openDrawer(target) { return drawer.open(target); }
@@ -1222,7 +1101,7 @@ let drag = null;
 const rubberX = (dx) => { const a = Math.abs(dx), lim = 160; return Math.sign(dx) * (a <= lim ? a : lim + (a - lim) * .28); };
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
-  if (organizing || dragSess) return; // 整理态由拖拽引擎接管，不触发切页
+  if (organizeMod.isOrganizing() || organizeMod.isDragging()) return; // 整理态由拖拽引擎接管，不触发切页
   if (anyPanelOpen()) return; // 弹层是模态：打开时不响应切页手势
   if (e.target.closest('#dock, button, input, select, .mini-btn, .ext-cell, #drawer, #settings')) return;
   drag = { x: e.clientX, dx: 0, idx: pageIdx, v: 0, ts: performance.now(), moved: false, scene: null, src: e.target, pid: e.pointerId };
@@ -1241,7 +1120,7 @@ function endSwipe(commit) {
   if (!s) return;
   if (d.moved && Math.abs(d.dx) > 12) menuMod.guardClick(d.src); // 横向拖动后松手不触发卡片 click
   const settle = () => { s.classList.add('swipe-settle'); s.style.transform = ''; setTimeout(() => s.classList.remove('swipe-settle'), 460); };
-  if (!commit || performance.now() - lastDragTs < 350) { settle(); return; } // 取消 / 刚拖完卡片排序
+  if (!commit || organizeMod.msSinceDrag() < 350) { settle(); return; } // 取消 / 刚拖完卡片排序
   if (Math.abs(d.dx) > 60 || Math.abs(d.v) > .35) {
     s.style.transform = ''; // 旧页立即归位并隐藏，新页由 scene-in 方向滑入
     switchPage(d.idx + (d.dx < 0 ? 1 : -1));
@@ -1367,13 +1246,13 @@ const cursorGlow = createCursorGlow($('#cursor-glow'), {
 });
 
 // ---------- 设置面板（三分类导航）已拆到 ./settings.js（settings）----------
-const settings = createSettings({ $, toast, setLyricsEnabled: musicMod.setLyricsEnabled, showConfirm: menuMod.showConfirm, enterOrganize, restoreAllCards, applyTimeWeather, openSearch: () => searchMod.open(), cardLight, cursorGlow });
+const settings = createSettings({ $, toast, setLyricsEnabled: musicMod.setLyricsEnabled, showConfirm: menuMod.showConfirm, enterOrganize: organizeMod.enterOrganize, restoreAllCards, applyTimeWeather, openSearch: () => searchMod.open(), cardLight, cursorGlow });
 $('#btn-search').addEventListener('click', () => searchMod.open());
 
 // ---------- 控制中心已拆到 ./control-center.js（controlCenter）----------
 const controlCenter = createControlCenter({ $, settings });
 // ---------- 全局搜索（Ctrl+K）已拆到 ./search.js（searchMod）；依赖 pages / settings / controlCenter，故在其后创建 ----------
-const searchMod = createSearch({ $, icon, pages, closeMenu: menuMod.closeMenu, enterOrganize, restoreAllCards, makeTile, allApps, launchApp,
+const searchMod = createSearch({ $, icon, pages, closeMenu: menuMod.closeMenu, enterOrganize: organizeMod.enterOrganize, restoreAllCards, makeTile, allApps, launchApp,
                                  zoneTitle, openDrawer, closeDrawer, addExtPage, switchPage, settings, controlCenter });
 
 // ---------- 键盘导航 / 遥控器按键语义 ----------
@@ -1405,7 +1284,7 @@ document.addEventListener('keydown', (e) => {
   const tag = ae?.tagName;
   // Esc 先于输入控件放行：抽屉搜索框里按 Esc 也应关闭弹层
   if (e.key === 'Escape') {
-    if (organizing) { exitOrganize(); return; } // 返回键：完成整理
+    if (organizeMod.isOrganizing()) { organizeMod.exitOrganize(); return; } // 返回键：完成整理
     const hadPanel = anyPanelOpen();
     closeDrawer(); settings.close(); controlCenter.close({ immediate: true }); searchMod.close();
     // 返回键：无弹层时从拓展页回到首页（遥控器 Back 语义）
@@ -1420,7 +1299,7 @@ document.addEventListener('keydown', (e) => {
       const h = { el, fired: false, t: 0 };
       h.t = setTimeout(() => {
         h.fired = true; keyHold = null;
-        enterOrganize(true);
+        organizeMod.enterOrganize(true);
         menuMod.fireMenu(el, menuMod.menuEvent(el));
       }, LONG_MS);
       keyHold = h;
