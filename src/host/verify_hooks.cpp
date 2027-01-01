@@ -212,6 +212,44 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
       }
     }
 
+    // 指针移动探针（仅测试用）：MATE_VERIFY_UI_MOVE="mouse:300,200;touch:640,360;touchup:0,0"
+    // 在 document 上派发 pointermove/pointerup（冒泡到 window），驱动追光光标的跟手路径
+    // （鼠标 / 触控 / 抬起）；结果由 DOM 报告的 glow 字段（内联 transform / class）读回。
+    const std::string uiMove = envStr("MATE_VERIFY_UI_MOVE");
+    if (!uiMove.empty() && out_.find(L"dom0") != std::wstring::npos) {
+      size_t pos = 0;
+      bool allOk = true;
+      std::vector<std::wstring> moves;
+      while (pos <= uiMove.size()) {
+        const size_t semi = uiMove.find(';', pos);
+        const std::string item = uiMove.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
+        const size_t colon = item.find(':'), comma = colon == std::string::npos ? std::string::npos : item.find(',', colon + 1);
+        const std::string kind = colon == std::string::npos ? "" : item.substr(0, colon);
+        bool ok = colon != std::string::npos && comma != std::string::npos && comma > colon + 1 && comma + 1 < item.size();
+        if (ok) {
+          for (size_t i = colon + 1; i < comma; ++i) if (!isdigit(static_cast<unsigned char>(item[i]))) ok = false;
+          for (size_t i = comma + 1; i < item.size(); ++i) if (!isdigit(static_cast<unsigned char>(item[i]))) ok = false;
+        }
+        const long x = ok ? atol(item.c_str() + colon + 1) : -1;
+        const long y = ok ? atol(item.c_str() + comma + 1) : -1;
+        if (ok && (x < 0 || x > 20000 || y < 0 || y > 20000)) ok = false;
+        const bool isUp = kind == "touchup" || kind == "mouseup";
+        const std::string ptype = kind == "mouse" || kind == "mouseup" ? "mouse"
+                                : kind == "touch" || kind == "touchup" ? "touch" : "";
+        if (!ok || ptype.empty()) { allOk = false; break; }
+        moves.push_back(L"try { document.dispatchEvent(new PointerEvent(\"" +
+                        std::wstring(isUp ? L"pointerup" : L"pointermove") + L"\", { bubbles: true, cancelable: true, clientX: " +
+                        std::to_wstring(x) + L", clientY: " + std::to_wstring(y) + L", pointerId: 1, pointerType: \"" +
+                        utf8ToWide(ptype) + L"\", isPrimary: true })); } catch (e) {}\n        ");
+        if (semi == std::string::npos) break;
+        pos = semi + 1;
+      }
+      if (allOk) {
+        for (const auto& m : moves) probeJs += m;
+        logLine("[verify] ui move scheduled: " + uiMove);
+      }
+    }
+
     // 输入探针（仅测试用）：MATE_VERIFY_UI_TYPE="#search-input=windows" → 对该 #id 元素设 value 并派发 input 事件。
     // 只接受 "#id=文本"，文本 ≤ 32 字符且仅 ASCII 可打印（getenv 走 ANSI 代码页，非 ASCII 会乱）；同样只对 dom0 执行。
     const std::string uiType = envStr("MATE_VERIFY_UI_TYPE");
@@ -313,6 +351,11 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
               dockOrder: Array.from(document.querySelectorAll('[data-sort-zone="dock"] [data-path]')).map((n) => n.dataset.path),
               folderOrder: Array.from(document.querySelectorAll('[data-sort-zone="folder"] [data-path]')).map((n) => n.dataset.path)
             };
+          })(),
+          // 追光光标（MATE_VERIFY_UI_MOVE 派发指针移动后读取）：内联 transform 与可见类
+          glow: (function() {
+            const g = document.getElementById('cursor-glow');
+            return g ? { transform: g.style.transform || '', cls: g.className } : null;
           })()
         });
       } catch (e) {

@@ -90,6 +90,22 @@ def main():
             post = (r or {}).get("ui", {}).get("dockOrder") or []
             check("dock-drag", r, why, lambda ui, t: len(post) == len(pre) and post[0] == pre[1]
                   and post[1] == pre[2] and post[2] == pre[0])
+        # 6) 追光光标跟手：mouse/touch 指针移动到 (x,y) 后内联 transform 必须与输入坐标逐像素一致
+        #    （无插值/无滞后：连续两跳后读到的就是最后落点）；触屏抬起（touchup）后应隐藏。
+        def check_glow(name, report, why, cond):
+            nonlocal fail
+            g = (report or {}).get("glow")
+            ok = bool(g) and cond(g)
+            print("%s kernel.%s %s" % ("OK  " if ok else "FAIL", name, g if g else why))
+            fail += 0 if ok else 1
+        r, why = capture(ud, "glow_mouse", {"MATE_VERIFY_UI_MOVE": "mouse:300,200;mouse:800,500"})
+        check_glow("glow-mouse", r, why, lambda g: g.get("transform") == "translate3d(800px, 500px, 0px)"
+                   and "is-visible" in (g.get("cls") or ""))
+        r, why = capture(ud, "glow_touch", {"MATE_VERIFY_UI_MOVE": "touch:640,360"})
+        check_glow("glow-touch", r, why, lambda g: g.get("transform") == "translate3d(640px, 360px, 0px)"
+                   and "is-visible" in (g.get("cls") or ""))
+        r, why = capture(ud, "glow_touchup", {"MATE_VERIFY_UI_MOVE": "touch:640,360;touchup:640,360"})
+        check_glow("glow-touchup", r, why, lambda g: "is-visible" not in (g.get("cls") or ""))
         print("SUMMARY kernel_failures=%d" % fail)
         return 0 if fail == 0 else 1
     finally:
