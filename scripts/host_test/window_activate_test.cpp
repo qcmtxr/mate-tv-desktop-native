@@ -108,11 +108,39 @@ int main() {
   bool okExactTray = wm.activateRunningWindow(toUtf8(appExe));
   check("activate.exact-hidden", okExactTray && IsWindowVisible(h) && GetForegroundWindow() == h);
 
-  // 收尾：结束夹具进程并清理临时目录
+  // 5) 负向：目标未运行时，同目录同前缀连写（Browser）或更新器（-update）窗口不得误判为已激活
   TerminateProcess(pi.hProcess, 0);
   WaitForSingleObject(pi.hProcess, 2000);
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
+  Sleep(200);
+  const std::wstring sibNames[2] = {L"StubAppBrowser.exe", L"StubApp-update.exe"};
+  std::wstring sibPaths[2];
+  PROCESS_INFORMATION sibPi[2]{};
+  for (int i = 0; i < 2; ++i) {
+    sibPaths[i] = base + L"\\" + sibNames[i];
+    CopyFileW(src.c_str(), sibPaths[i].c_str(), FALSE);
+    std::wstring sc = L"\"" + sibPaths[i] + L"\"";
+    STARTUPINFOW ssi{sizeof(ssi)};
+    CreateProcessW(sibPaths[i].c_str(), sc.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &ssi, &sibPi[i]);
+    for (int k = 0; k < 50; ++k) {
+      FindCtx fctx{sibPi[i].dwProcessId, nullptr};
+      EnumWindows(findWindowCb, (LPARAM)&fctx);
+      if (fctx.hit) break;
+      Sleep(100);
+    }
+  }
+  check("activate.unrelated-prefix-windows-ignored", !wm.activateRunningWindow(toUtf8(stubExe)));
+  for (int i = 0; i < 2; ++i) {
+    TerminateProcess(sibPi[i].hProcess, 0);
+    WaitForSingleObject(sibPi[i].hProcess, 2000);
+    CloseHandle(sibPi[i].hThread);
+    CloseHandle(sibPi[i].hProcess);
+    DeleteFileW(sibPaths[i].c_str());
+  }
+  Sleep(200);
+
+  // 收尾：清理临时目录（夹具进程均已结束）
   Sleep(200);
   DeleteFileW(appExe.c_str());
   DeleteFileW(stubExe.c_str());

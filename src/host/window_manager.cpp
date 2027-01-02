@@ -35,6 +35,18 @@ std::string exeStem(const std::string& canonPath) {
   return name;
 }
 
+// 启动器桩承载进程名（如 workbuddy → workbuddy-app）：要求 stem 后紧跟分隔符 '-'/'_'，
+// 且不是更新器/卸载/辅助进程，避免目标未运行时把同目录 QQBrowser、xx-update 窗口当成目标激活。
+bool isLauncherChild(const std::string& cand, const std::string& parent) {
+  if (parent.size() < 3 || cand.size() <= parent.size() || cand.compare(0, parent.size(), parent) != 0) return false;
+  const std::string rest = cand.substr(parent.size());
+  if (rest[0] != '-' && rest[0] != '_') return false;
+  const std::string tail = rest.substr(1);
+  for (const char* bad : {"update", "setup", "uninstall", "install", "helper", "crash"})
+    if (tail.compare(0, std::char_traits<char>::length(bad), bad) == 0) return false;
+  return true;
+}
+
 struct WinEnumCtx {
   std::string wanted, dir, stem;  // dir/stem 为空表示禁用前缀兜底（如盘符根目录下的 exe）
   HWND best = nullptr, first = nullptr;
@@ -72,7 +84,7 @@ BOOL CALLBACK enumWindowsCb(HWND h, LPARAM lp) {
     // 启动器桩兜底：lnk 目标 exe 只负责拉起（如 WorkBuddy.lnk → WorkBuddy.exe →
     // versions\<ver>\WorkBuddy-app.exe），真正承载窗口的是同目录子树内同前缀的另一个 exe。
     if (canon.compare(0, ctx->dir.size(), ctx->dir) != 0) return TRUE;
-    if (exeStem(canon).compare(0, ctx->stem.size(), ctx->stem) != 0) return TRUE;
+    if (!isLauncherChild(exeStem(canon), ctx->stem)) return TRUE;
     tier = vis ? 2 : 3;
   }
   if (tier < 0 || tier > ctx->bestTier) return TRUE;
