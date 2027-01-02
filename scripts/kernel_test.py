@@ -122,6 +122,10 @@ def main():
             check("dock-wave", r, why, lambda ui, t: dws(ui)[1] >= 1.2 and dws(ui)[0] > 1.05 and dws(ui)[1] > dws(ui)[0])
             r, why = capture(ud, "dock_wave_out", {"MATE_VERIFY_UI_MOVE": "mouse:%d,%d;mouse:8,8" % (mx, my)})
             check("dock-wave-release", r, why, lambda ui, t: bool(ui.get("dockWave")) and "scale(1.26)" in ui["dockWave"][1][2])
+            # 非指针退出：鼠标在图标 1 放大后，键盘式 el.click() 进入整理态，内联 transform 必须同步清空
+            r, why = capture(ud, "dock_wave_org", {"MATE_VERIFY_UI_MOVE": "mouse:%d,%d;click:#set-organize" % (mx, my)})
+            check("dock-wave-organize-clear", r, why,
+                  lambda ui, t: ui.get("organizing") is True and bool(ui.get("dockWave")) and all(it[2] == "" for it in ui["dockWave"]))
         r, why = capture(ud, "dock_hop", {"MATE_VERIFY_UI_CLICK": "#dock-all"})
         check("dock-hop", r, why, lambda ui, t: (ui.get("dockHops") or 0) >= 1)
         print("SUMMARY kernel_failures=%d" % fail)

@@ -225,6 +225,14 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
         const std::string item = uiMove.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
         const size_t colon = item.find(':'), comma = colon == std::string::npos ? std::string::npos : item.find(',', colon + 1);
         const std::string kind = colon == std::string::npos ? "" : item.substr(0, colon);
+        if (kind == "click") {  // click:#id：模拟键盘激活按钮（只发 el.click()，不发指针事件），用于串在指针动作后测非指针路径
+          std::string base; long idx = -1;
+          if (!parseSel(item.substr(colon + 1), base, idx)) { allOk = false; break; }
+          moves.push_back(L"try { const el = " + resolveJs(base, idx) + L"; if (el) el.click(); } catch (e) {}\n        ");
+          if (semi == std::string::npos) break;
+          pos = semi + 1;
+          continue;
+        }
         bool ok = colon != std::string::npos && comma != std::string::npos && comma > colon + 1 && comma + 1 < item.size();
         if (ok) {
           for (size_t i = colon + 1; i < comma; ++i) if (!isdigit(static_cast<unsigned char>(item[i]))) ok = false;

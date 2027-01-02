@@ -938,6 +938,12 @@ function initDockWave() {
   dock.addEventListener('pointerdown', () => clearDockWave(true), { passive: true });
   document.addEventListener('pointerleave', () => clearDockWave(false));
   window.addEventListener('blur', () => clearDockWave(true));
+  // 非指针路径退出波纹：键盘激活 click 进整理/开菜单立即清；焦点离开 Dock 平滑收；键盘菜单键立即清；
+  // 遥控 OK 长按等无 click 入口由 body class 变化兜底清理。
+  document.addEventListener('click', () => { if (organizeMod.isOrganizing() || menuMod.isMenuOpen()) clearDockWave(true); });
+  document.addEventListener('focusin', (e) => { if (e.target !== document.body && !dock.contains(e.target)) clearDockWave(false); });
+  document.addEventListener('contextmenu', () => clearDockWave(true));
+  new MutationObserver(() => { if (document.body.classList.contains('organizing') || menuMod.isMenuOpen()) clearDockWave(true); }).observe(document.body, { attributeFilter: ['class'] });
 }
 function addDockApp(app) {
   materializeDock();
