@@ -36,16 +36,15 @@ std::string exeStem(const std::string& canonPath) {
 }
 
 struct WinEnumCtx {
-  std::string wanted;
-  bool relaxed = false;  // false=exe 精确匹配；true=同目录子树内同前缀的其它 exe（启动器桩 / 版本目录）
-  bool hidden = false;   // false=只找可见窗口；true=只找已隐藏窗口（挂后台到托盘）
+  std::string wanted, dir, stem;  // dir/stem 为空表示禁用前缀兜底（如盘符根目录下的 exe）
   HWND best = nullptr, first = nullptr;
+  int bestTier = 4;  // 0=精确可见 1=精确隐藏 2=同目录同前缀可见 3=同目录同前缀隐藏
   long long bestArea = 0;
 };
 
 BOOL CALLBACK enumWindowsCb(HWND h, LPARAM lp) {
   auto* ctx = (WinEnumCtx*)lp;
-  if ((IsWindowVisible(h) != 0) == ctx->hidden) return TRUE;
+  const bool vis = IsWindowVisible(h) != 0;
   if (GetWindow(h, GW_OWNER)) return TRUE;
   wchar_t cls[256]{}; GetClassNameW(h, cls, 255);
   std::wstring c = toLowerW(cls);
@@ -56,22 +55,7 @@ BOOL CALLBACK enumWindowsCb(HWND h, LPARAM lp) {
   };
   if (shellClasses.count(c)) return TRUE;
   if (c == L"matetvdesktopwnd") return TRUE;
-  std::string exe = processImageOf(h);
-  if (exe.empty()) return TRUE;
-  const std::string canon = canonLower(exe);
-  if (!ctx->relaxed) {
-    if (canon != ctx->wanted) return TRUE;
-  } else {
-    // 启动器桩兜底：快捷方式目标 exe 只负责拉起（如 WorkBuddy.lnk → WorkBuddy.exe →
-    // versions\<ver>\WorkBuddy-app.exe），真正承载窗口的是同目录子树内同前缀的另一个 exe。
-    // 必须与目标不同名（精确匹配已由 relax=false 那一轮负责），并排除盘符根。
-    const size_t cut = ctx->wanted.find_last_of('\\');
-    if (cut == std::string::npos || cut < 3 || canon == ctx->wanted) return TRUE;
-    const std::string dir = ctx->wanted.substr(0, cut + 1);
-    const std::string stem = exeStem(ctx->wanted);
-    if (canon.compare(0, dir.size(), dir) != 0) return TRUE;
-    if (exeStem(canon).compare(0, stem.size(), stem) != 0) return TRUE;
-  }
+  // 先用便宜的 GetWindowPlacement 排掉小窗/辅助窗，再对少量候选调 OpenProcess 取进程路径
   WINDOWPLACEMENT wp{}; wp.length = sizeof(wp);
   long long area = 0;
   if (GetWindowPlacement(h, &wp)) {
@@ -79,6 +63,20 @@ BOOL CALLBACK enumWindowsCb(HWND h, LPARAM lp) {
     area = (long long)std::max(0L, r.right - r.left) * std::max(0L, r.bottom - r.top);
   }
   if (area > 0 && area < 10000) return TRUE;
+  const std::string canon = canonLower(processImageOf(h));
+  if (canon.empty()) return TRUE;
+  int tier = -1;
+  if (canon == ctx->wanted) {
+    tier = vis ? 0 : 1;
+  } else if (!ctx->dir.empty() && canon != ctx->wanted) {
+    // 启动器桩兜底：lnk 目标 exe 只负责拉起（如 WorkBuddy.lnk → WorkBuddy.exe →
+    // versions\<ver>\WorkBuddy-app.exe），真正承载窗口的是同目录子树内同前缀的另一个 exe。
+    if (canon.compare(0, ctx->dir.size(), ctx->dir) != 0) return TRUE;
+    if (exeStem(canon).compare(0, ctx->stem.size(), ctx->stem) != 0) return TRUE;
+    tier = vis ? 2 : 3;
+  }
+  if (tier < 0 || tier > ctx->bestTier) return TRUE;
+  if (tier < ctx->bestTier) { ctx->bestTier = tier; ctx->best = ctx->first = nullptr; ctx->bestArea = 0; }
   if (!ctx->first) ctx->first = h;
   if (GetWindowTextLengthW(h) > 0 && area > ctx->bestArea) { ctx->bestArea = area; ctx->best = h; }
   return TRUE;
@@ -196,14 +194,15 @@ int WindowManager::workAreaHeight() const {
 bool WindowManager::activateRunningWindow(const std::string& exePath) {
   if (exePath.size() < 4 || exePath.substr(exePath.size() - 4) != ".exe") return false;
   const std::string wanted = canonLower(exePath);
-  auto findHit = [&wanted](bool relaxed, bool hidden) {
-    WinEnumCtx ctx{wanted, relaxed, hidden, nullptr, nullptr, 0};
-    EnumWindows(enumWindowsCb, (LPARAM)&ctx);
-    return ctx.best ? ctx.best : ctx.first;
-  };
-  HWND hit = findHit(false, false);
-  if (!hit) hit = findHit(true, false);  // 启动器桩：同目录子树同前缀的其它 exe（最小化态）
-  if (!hit) hit = findHit(true, true);   // 同一映射，但窗口已被隐藏到托盘
+  WinEnumCtx ctx;
+  ctx.wanted = wanted;
+  const size_t cut = wanted.find_last_of('\\');
+  if (cut != std::string::npos && cut >= 3) {  // 排除盘符根，避免 C:\ 匹配全盘同名前缀程序
+    ctx.dir = wanted.substr(0, cut + 1);
+    ctx.stem = exeStem(wanted);
+  }
+  EnumWindows(enumWindowsCb, (LPARAM)&ctx);
+  HWND hit = ctx.best ? ctx.best : ctx.first;
   if (!hit) return false;
 
   HWND fg0 = GetForegroundWindow();

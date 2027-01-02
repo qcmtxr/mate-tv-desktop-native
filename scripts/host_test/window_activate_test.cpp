@@ -102,6 +102,12 @@ int main() {
   bool okTray = wm.activateRunningWindow(toUtf8(stubExe));
   check("activate.stub-exe-hidden", okTray && IsWindowVisible(h) && GetForegroundWindow() == h);
 
+  // 4) 精确 exe + 隐藏到托盘：目标 exe 本身就是承载窗口的 exe（如微信关到托盘）
+  ShowWindow(h, SW_HIDE);
+  Sleep(300);
+  bool okExactTray = wm.activateRunningWindow(toUtf8(appExe));
+  check("activate.exact-hidden", okExactTray && IsWindowVisible(h) && GetForegroundWindow() == h);
+
   // 收尾：结束夹具进程并清理临时目录
   TerminateProcess(pi.hProcess, 0);
   WaitForSingleObject(pi.hProcess, 2000);
