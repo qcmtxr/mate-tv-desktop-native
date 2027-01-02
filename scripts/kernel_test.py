@@ -8,6 +8,7 @@ showMenu / document 级 contextmenu 委托（[data-tv-menu] → __tvMenu）；�
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -56,6 +57,8 @@ def main():
         for k in ("dockOrder", "folderOrder"):
             if isinstance(shown, dict) and shown.get(k):
                 shown[k] = shown[k][:3] + ["…%d 项" % len(ui[k])]
+        if isinstance(shown, dict) and shown.get("dockWave"):
+            shown["dockWave"] = "%d 项" % len(ui["dockWave"])
         print("%s kernel.%s %s" % ("OK  " if ok else "FAIL", name, shown))
         fail += 0 if ok else 1
 
@@ -106,6 +109,21 @@ def main():
                    and "is-visible" in (g.get("cls") or ""))
         r, why = capture(ud, "glow_touchup", {"MATE_VERIFY_UI_MOVE": "touch:640,360;touchup:640,360"})
         check_glow("glow-touchup", r, why, lambda g: "is-visible" not in (g.get("cls") or ""))
+        # 7) 波纹 Dock（参考 smooth 玻璃岛）：光标在 1 号图标上时它和 0 号都放大（中心更大），移开后内联样式全清回基线
+        pre = ((capture(ud, "dock_wave_pre", {})[0] or {}).get("ui") or {}).get("dockWave") or []
+        def dws(u):
+            return [float(m.group(1)) if m else 1.0 for m in
+                    (re.search(r"scale\(([\d.]+)\)", it[2]) for it in (u.get("dockWave") or [])[:2])]
+        if len(pre) < 2:
+            print("SKIP kernel.dock-wave dock 项不足 2 个")
+        else:
+            mx, my = pre[1][0], pre[1][1]
+            r, why = capture(ud, "dock_wave", {"MATE_VERIFY_UI_MOVE": "mouse:%d,%d" % (mx, my)})
+            check("dock-wave", r, why, lambda ui, t: dws(ui)[1] >= 1.2 and dws(ui)[0] > 1.05 and dws(ui)[1] > dws(ui)[0])
+            r, why = capture(ud, "dock_wave_out", {"MATE_VERIFY_UI_MOVE": "mouse:%d,%d;mouse:8,8" % (mx, my)})
+            check("dock-wave-leave", r, why, lambda ui, t: bool(ui.get("dockWave")) and all(it[2] == "" for it in ui["dockWave"]))
+        r, why = capture(ud, "dock_hop", {"MATE_VERIFY_UI_CLICK": "#dock-all"})
+        check("dock-hop", r, why, lambda ui, t: (ui.get("dockHops") or 0) >= 1)
         print("SUMMARY kernel_failures=%d" % fail)
         return 0 if fail == 0 else 1
     finally:

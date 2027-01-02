@@ -349,7 +349,9 @@ class CaptureDone : public HandlerBase<ICoreWebView2CapturePreviewCompletedHandl
               menuLabels: menu ? Array.from(menu.querySelectorAll('.menu-item .menu-label')).map((n) => n.textContent).join('|') : '',
               // 拖拽排序验收：可排序分区的当前顺序（app.js finishDrag 保存并重建后的结果）
               dockOrder: Array.from(document.querySelectorAll('[data-sort-zone="dock"] [data-path]')).map((n) => n.dataset.path),
-              folderOrder: Array.from(document.querySelectorAll('[data-sort-zone="folder"] [data-path]')).map((n) => n.dataset.path)
+              folderOrder: Array.from(document.querySelectorAll('[data-sort-zone="folder"] [data-path]')).map((n) => n.dataset.path),
+              dockWave: Array.from(document.querySelectorAll('#dock .dock-item')).slice(0, 6).map((n) => { const r = n.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2), n.style.transform || '']; }),
+              dockHops: document.querySelectorAll('#dock .hopping').length
             };
           })(),
           // 追光光标（MATE_VERIFY_UI_MOVE 派发指针移动后读取）：内联 transform 与可见类

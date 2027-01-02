@@ -800,7 +800,7 @@ function dockButton(app, zone) { // zone: 'freq' | 'usage'
   b.title = app.name + (zone === 'usage' && app.ts ? ` · 最近打开 ${formatHistoryTime(app.ts)}` : '');
   b.setAttribute('aria-label', b.title);
   fillIcon(b, app);
-  b.addEventListener('click', () => launchApp(app));
+  b.addEventListener('click', () => { hopDock(b); launchApp(app); });
   menuMod.bindLongPress(b, (e) => { e.stopPropagation(); showDockMenu(e, app, zone); });
   return b;
 }
@@ -854,16 +854,59 @@ function buildDock() {
   if (!all) {
     all = document.createElement('button');
     all.className = 'dock-item dock-all';
+    all.id = 'dock-all';
     all.dataset.name = '全部应用';
     all.title = '全部应用（长按 / 右键打开桌面菜单）';
     all.innerHTML = icon('view_grid');
-    all.addEventListener('click', () => openDrawer(false));
+    all.addEventListener('click', () => { hopDock(all); openDrawer(false); });
     // 右键复用桌面菜单，不单独维护一套入口
     menuMod.bindLongPress(all, (e) => { e.stopPropagation(); showBlankMenu(e.clientX, e.clientY); });
   }
   if (freq.lastElementChild !== all) freq.appendChild(all);
   buildDockRecent();
   scheduleDockRecent();
+}
+// 波纹 Dock（参考 smooth 玻璃岛的近指针连续放大）+ 点击跃起反馈：纯指针交互态，
+// 按下/离开即清内联 transform 回到默认样式，静止画面像素与原版完全一致。
+let dockWaveOn = false;
+function clearDockWave() {
+  if (!dockWaveOn) return;
+  dockWaveOn = false;
+  const dock = $('#dock');
+  if (dock) { dock.classList.remove('wave-on'); dock.querySelectorAll('.dock-item').forEach((el) => { el.style.transform = ''; }); }
+}
+function hopDock(el) {
+  if (!el) return;
+  el.classList.remove('hopping');
+  void el.offsetWidth;
+  el.classList.add('hopping');
+  clearTimeout(el._hopT);
+  el._hopT = setTimeout(() => el.classList.remove('hopping'), 560);
+}
+function initDockWave() {
+  const dock = $('#dock');
+  if (!dock) return;
+  window.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch' || e.buttons || menuMod.isMenuOpen() || organizeMod.isOrganizing()) { clearDockWave(); return; }
+    const r = dock.getBoundingClientRect();
+    if (e.clientX < r.left - 20 || e.clientX > r.right + 20 || e.clientY < r.top - 36 || e.clientY > r.bottom + 20) { clearDockWave(); return; }
+    const items = Array.from(dock.querySelectorAll('.dock-item'));
+    const rects = items.map((el) => el.getBoundingClientRect()); // 先全部读完再写，避免读写交错强制回流
+    const span = rects.length > 1 ? Math.max(40, rects[1].left - rects[0].left) : 78;
+    const radius = span * 2.2;
+    dock.classList.add('wave-on'); dockWaveOn = true;
+    items.forEach((el, i) => {
+      const dx = Math.abs(e.clientX - (rects[i].left + rects[i].width / 2));
+      if (dx >= radius) { if (el.style.transform) el.style.transform = ''; return; }
+      const w = 0.5 + 0.5 * Math.cos(Math.PI * dx / radius);
+      const s = (1 + 0.26 * w).toFixed(3).replace(/\.?0+$/, '');
+      const ty = (-9 * w).toFixed(1).replace(/\.0$/, '');
+      el.style.transform = `translateY(${ty}px) scale(${s})`;
+    });
+  }, { passive: true });
+  dock.addEventListener('pointerdown', clearDockWave, { passive: true });
+  document.addEventListener('pointerleave', clearDockWave);
+  window.addEventListener('blur', clearDockWave);
 }
 function addDockApp(app) {
   materializeDock();
@@ -1405,7 +1448,7 @@ function wallpaperDecoded(timeoutMs = 600) {
   }).catch(() => {});
   startWeatherCycle(); // 卡片可见才启动天气刷新循环（已删除则不联网）
   // 先用占位图标出首屏，不等图标提取；首屏构建异常不得中断后续的翻页与图标兜底
-  try { buildDock(); buildDrawer(); buildHome(); }
+  try { buildDock(); buildDrawer(); buildHome(); initDockWave(); }
   catch (e) { console.error('[home] initial build failed:', e); }
   const initialPage = Math.min(cfg.lastPage || 0, pages().length - 1);
   lastSavedPage = initialPage; // 启动读到的值不需要回写：避免每次启动都多一次 lastPage 写盘，也避免与正在写入的其他设置抢合批
