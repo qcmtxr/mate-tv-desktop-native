@@ -866,14 +866,41 @@ function buildDock() {
   buildDockRecent();
   scheduleDockRecent();
 }
-// 波纹 Dock（参考 smooth 玻璃岛的近指针连续放大）+ 点击跃起反馈：纯指针交互态，
-// 按下/离开即清内联 transform 回到默认样式，静止画面像素与原版完全一致。
-let dockWaveOn = false;
-function clearDockWave() {
-  if (!dockWaveOn) return;
-  dockWaveOn = false;
+// 波纹 Dock + 点击跃起：指针在 Dock 上由弹簧追随，离开时临界阻尼平滑回落到 1.0（无下冲），静止后清空内联并停 rAF。
+let dockWaveOn = false, waveRelease = false, waveRaf = 0, waveLastT = 0;
+const waveSprings = [];
+const waveFmt = (x) => `translateY(${(-9 * x).toFixed(1).replace(/\.0$/, '')}px) scale(${(1 + 0.26 * x).toFixed(3).replace(/\.?0+$/, '')})`;
+function clearDockWave(instant) {
+  if (!dockWaveOn && !waveRaf) return;
   const dock = $('#dock');
-  if (dock) { dock.classList.remove('wave-on'); dock.querySelectorAll('.dock-item').forEach((el) => { el.style.transform = ''; }); }
+  if (instant || !dockWaveOn) {
+    if (waveRaf) cancelAnimationFrame(waveRaf);
+    waveRaf = 0; dockWaveOn = false; waveRelease = false;
+    waveSprings.forEach((s) => { s.x = 0; s.v = 0; s.tx = 0; });
+    if (dock) { dock.classList.remove('wave-on'); dock.querySelectorAll('.dock-item').forEach((el) => { el.style.transform = ''; }); }
+    return;
+  }
+  if (!waveRelease) { waveRelease = true; waveSprings.forEach((s) => { s.tx = 0; }); }
+  if (!waveRaf) { waveLastT = performance.now(); waveRaf = requestAnimationFrame(stepDockWave); }
+}
+function stepDockWave(now) {
+  const dock = $('#dock'), items = dock ? Array.from(dock.querySelectorAll('.dock-item')) : [];
+  if (!dockWaveOn || waveSprings.length !== items.length) { clearDockWave(true); return; }
+  const dt = Math.min(0.04, Math.max(0.001, (now - waveLastT) / 1000));
+  waveLastT = now;
+  // 回弹用纯临界阻尼（ω≈12.2），单调回到 1.0 不超调不下冲；跟手用微欠阻尼（ω≈29），不发飘
+  const k = waveRelease ? 150 : 850, c = waveRelease ? 24.5 : 56;
+  for (let t = 0; t < dt; t += 0.008) {
+    const h = Math.min(0.008, dt - t);
+    waveSprings.forEach((s) => { s.v += (-k * (s.x - s.tx) - c * s.v) * h; s.x += s.v * h; });
+  }
+  const settled = waveSprings.every((s) => Math.abs(s.x - s.tx) < (waveRelease ? 0.002 : 0.001) && Math.abs(s.v) < 0.02);
+  items.forEach((el, i) => { el.style.transform = waveSprings[i].x > 0.0005 ? waveFmt(waveSprings[i].x) : ''; });
+  if (waveRelease && settled) {
+    dock.classList.remove('wave-on'); clearDockWave(true);
+    return;
+  }
+  waveRaf = settled ? 0 : requestAnimationFrame(stepDockWave);
 }
 function hopDock(el) {
   if (!el) return;
@@ -887,26 +914,30 @@ function initDockWave() {
   const dock = $('#dock');
   if (!dock) return;
   window.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'touch' || e.buttons || menuMod.isMenuOpen() || organizeMod.isOrganizing()) { clearDockWave(); return; }
+    if (e.pointerType === 'touch' || e.buttons || menuMod.isMenuOpen() || organizeMod.isOrganizing()) { clearDockWave(true); return; }
     const r = dock.getBoundingClientRect();
-    if (e.clientX < r.left - 20 || e.clientX > r.right + 20 || e.clientY < r.top - 36 || e.clientY > r.bottom + 20) { clearDockWave(); return; }
+    if (e.clientX < r.left - 20 || e.clientX > r.right + 20 || e.clientY < r.top - 36 || e.clientY > r.bottom + 20) { clearDockWave(false); return; }
     const items = Array.from(dock.querySelectorAll('.dock-item'));
     const rects = items.map((el) => el.getBoundingClientRect()); // 先全部读完再写，避免读写交错强制回流
     const span = rects.length > 1 ? Math.max(40, rects[1].left - rects[0].left) : 78;
-    const radius = span * 2.2;
-    dock.classList.add('wave-on'); dockWaveOn = true;
+    const radius = span * 2.2, fresh = !dockWaveOn;
+    if (waveSprings.length !== items.length) {
+      waveSprings.length = 0;
+      items.forEach(() => waveSprings.push({ x: 0, v: 0, tx: 0 }));
+    }
+    dock.classList.add('wave-on'); dockWaveOn = true; waveRelease = false;
     items.forEach((el, i) => {
       const dx = Math.abs(e.clientX - (rects[i].left + rects[i].width / 2));
-      if (dx >= radius) { if (el.style.transform) el.style.transform = ''; return; }
-      const w = 0.5 + 0.5 * Math.cos(Math.PI * dx / radius);
-      const s = (1 + 0.26 * w).toFixed(3).replace(/\.?0+$/, '');
-      const ty = (-9 * w).toFixed(1).replace(/\.0$/, '');
-      el.style.transform = `translateY(${ty}px) scale(${s})`;
+      const s = waveSprings[i];
+      s.tx = dx < radius ? 0.5 + 0.5 * Math.cos(Math.PI * dx / radius) : 0;
+      if (fresh) s.x = s.tx;
+      el.style.transform = s.x > 0.0005 ? waveFmt(s.x) : '';
     });
+    if (!waveRaf) { waveLastT = performance.now(); waveRaf = requestAnimationFrame(stepDockWave); }
   }, { passive: true });
-  dock.addEventListener('pointerdown', clearDockWave, { passive: true });
-  document.addEventListener('pointerleave', clearDockWave);
-  window.addEventListener('blur', clearDockWave);
+  dock.addEventListener('pointerdown', () => clearDockWave(true), { passive: true });
+  document.addEventListener('pointerleave', () => clearDockWave(false));
+  window.addEventListener('blur', () => clearDockWave(true));
 }
 function addDockApp(app) {
   materializeDock();

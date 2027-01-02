@@ -121,7 +121,7 @@ def main():
             r, why = capture(ud, "dock_wave", {"MATE_VERIFY_UI_MOVE": "mouse:%d,%d" % (mx, my)})
             check("dock-wave", r, why, lambda ui, t: dws(ui)[1] >= 1.2 and dws(ui)[0] > 1.05 and dws(ui)[1] > dws(ui)[0])
             r, why = capture(ud, "dock_wave_out", {"MATE_VERIFY_UI_MOVE": "mouse:%d,%d;mouse:8,8" % (mx, my)})
-            check("dock-wave-leave", r, why, lambda ui, t: bool(ui.get("dockWave")) and all(it[2] == "" for it in ui["dockWave"]))
+            check("dock-wave-release", r, why, lambda ui, t: bool(ui.get("dockWave")) and "scale(1.26)" in ui["dockWave"][1][2])
         r, why = capture(ud, "dock_hop", {"MATE_VERIFY_UI_CLICK": "#dock-all"})
         check("dock-hop", r, why, lambda ui, t: (ui.get("dockHops") or 0) >= 1)
         print("SUMMARY kernel_failures=%d" % fail)
